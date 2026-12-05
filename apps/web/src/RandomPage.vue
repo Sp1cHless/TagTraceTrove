@@ -414,7 +414,7 @@ onMounted(async () => {
   width: 11rem;
   height: 11rem;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  background: color-mix(in srgb, var(--accent-fill) 9%, transparent);
   content: '';
   transform: translate(11rem, -5rem);
 }
@@ -429,7 +429,7 @@ onMounted(async () => {
   .random-tag-single:hover,
   .random-tag-single:active { transform: none; }
 }
-.primary-button { padding: 0.45rem 0.9rem; border: 1px solid var(--accent); border-radius: 0.55rem; color: white; background: var(--accent); font: inherit; cursor: pointer; }
+.primary-button { padding: 0.45rem 0.9rem; border: 1px solid var(--accent); border-radius: 0.55rem; color: white; background: var(--accent-fill); font: inherit; cursor: pointer; }
 .primary-button:disabled { opacity: 0.55; cursor: default; }
 .muted { color: var(--text-muted); }
 @media (max-width: 44rem) {

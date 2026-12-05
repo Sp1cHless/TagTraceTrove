@@ -71,7 +71,7 @@ describe('Entry media stack', () => {
       maxWidth: '82%',
       objectFit: 'contain',
       background: 'transparent',
-      transform: 'rotateY(30deg)',
+      transform: 'rotateY(var(--entry-stack-angle, 30deg))',
     });
     const percent = (style: Record<string, string>, property: string): number => {
       const value = style[property];

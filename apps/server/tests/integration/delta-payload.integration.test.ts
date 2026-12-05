@@ -16,6 +16,7 @@ it.each(['expiry','eviction','restart','utf8-budget','utf8-session'])('downloads
     }
     const requests:string[]=[];
     const api=gallery.createGalleryApi(client.createApiClient({baseUrl:'http://fallback.test/api/',fetchImplementation:async(input:RequestInfo|URL,init?:RequestInit)=>{requests.push(String(input));return app.request(String(input),init);}}));
+    delete api.fetchSnapshotBlocks;
     expect((await api.getSyncCapabilities()).featureFlags.completeSnapshotDelta).toBe(true);
     const store=snapshots.createMemorySnapshotStore();
     expect((await sync.downloadOfflineSnapshot({api,store})).ok).toBe(true);
@@ -63,6 +64,7 @@ it.each(['valid','corrupt','dropped','reordered','metadata'])('handles an exact 
       }
       return response;
     }}));
+    delete api.fetchSnapshotBlocks;
     expect((await api.getSyncCapabilities()).featureFlags.completeSnapshotDelta).toBe(true);
     const store=stores.createMemorySnapshotStore(); expect((await sync.downloadOfflineSnapshot({api,store})).ok).toBe(true);
     const base=(await stores.readActiveSnapshot(store))!.snapshot;

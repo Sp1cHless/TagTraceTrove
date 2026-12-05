@@ -26,7 +26,7 @@ from typing import Any
 
 from ..generic.htmltree import Element, parse_html, select_all
 from .capture import Capture, Document
-from .harvest import element_selector, selector_matches
+from .harvest import _self_selector, element_selector, selector_matches
 
 # A card set smaller than this is not a listing: three is the point at which "the same
 # thing again" becomes a structure rather than a coincidence, which is the same bar the
@@ -86,7 +86,9 @@ def _looks_like_a_card(element: Element) -> bool:
     do not are chrome.
     """
     has_link = any(True for _ in element.iter() if _.tag == "a" and _.attr("href"))
-    has_image = any(True for _ in element.iter() if _.tag in ("img", "source", "picture"))
+    # A language menu has links and images too, but its flags are not covers.
+    # Use the same image selection as the choosing page, including lazy sources.
+    has_image = bool(_cover_source(element))
     return has_link and has_image
 
 
@@ -140,8 +142,11 @@ def find_card_groups(root: Element, *, minimum: int = MIN_CARDS,
                 hints = _hints(members[0])
                 if "url" not in hints:
                     continue
+                selector = _card_selector(root, container, members)
+                if selector is None:
+                    continue
                 groups.append(CardGroup(
-                    selector=element_selector(members[0]),
+                    selector=selector,
                     count=len(members),
                     container=(element_selector(container) if container is not root
                                else "(page)"),
@@ -162,6 +167,31 @@ def find_card_groups(root: Element, *, minimum: int = MIN_CARDS,
         if len(kept) >= limit:
             break
     return kept
+
+
+def _card_selector(root: Element, container: Element, members: list[Element]) -> str | None:
+    """Name exactly these rows, including unclassed wrappers with nested divs."""
+    wanted = {id(member) for member in members}
+
+    def exact(selector: str) -> bool:
+        return any({id(element) for element in select_all(scope, selector)} == wanted
+                   for scope in (container, root))
+
+    selector = element_selector(members[0])
+    if exact(selector):
+        return selector
+    # A descendant selector for an unclassed wrapper also selects its thumbnail,
+    # duration and title blocks. Preserve each parent/child step until it names
+    # the detected set, and use the runtime's own selector engine to prove it.
+    steps: list[str] = []
+    node = members[0]
+    while node is not None and node is not root:
+        steps.insert(0, _self_selector(node) or node.tag)
+        selector = " > ".join(steps)
+        if exact(selector):
+            return selector
+        node = node.parent
+    return None
 
 
 def _by_shape(container: Element, depth: int) -> dict[tuple[str, tuple[str, ...]], list[Element]]:
@@ -354,7 +384,9 @@ PLACEHOLDER_MARKS = ("blank", "placeholder", "loading", "spacer", "pixel", "1x1"
 
 def _plausible_cover(url: str) -> bool:
     lowered = url.casefold()
-    return bool(url) and not any(mark in lowered for mark in PLACEHOLDER_MARKS)
+    path = urlparse(url).path.casefold()
+    return (bool(url) and not any(mark in lowered for mark in PLACEHOLDER_MARKS)
+            and not {"flag", "flags"}.intersection(path.split("/")))
 
 
 def _cover_source(element: Element) -> str:

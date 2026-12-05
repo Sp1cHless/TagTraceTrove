@@ -8,10 +8,11 @@ import type {
   PendingOfflineEntryCreate,
   PendingOfflineEntryTagValue,
 } from './api/gallery.js';
-import { entryCardMediaRef, entryStackLayerStyle, entryStackLayers } from './entry-media-stack.js';
+import { entryCardMediaRef } from './entry-media-stack.js';
 import PagedCardGrid from './components/PagedCardGrid.vue';
 import CardCoverFallback from './components/CardCoverFallback.vue';
 import LazyCardImage from './components/LazyCardImage.vue';
+import EntryCardCover from './components/EntryCardCover.vue';
 import PendingEntryTagEditor from './components/PendingEntryTagEditor.vue';
 import PendingEntryAuthorEditor from './components/PendingEntryAuthorEditor.vue';
 import PendingEntryMetadataEditor from './components/PendingEntryMetadataEditor.vue';
@@ -604,20 +605,9 @@ onMounted(() => {
             :data-testid="`search-result-entry-${entry.id}`"
             @click="emit('open-entry', entry, query.trim(), scope)"
           >
-            <div class="search-entry-stack">
-              <LazyCardImage
-                v-for="(mediaRef, index) in entryStackLayers(entry)"
-                :key="`${mediaRef}-${index}`"
-                class="search-entry-image"
-                :src="api.assetUrl(entryCardMediaRef(mediaRef))"
-                :style="entryStackLayerStyle(index, entryStackLayers(entry).length)"
-                :alt="entry.title"
-                loading="lazy"
-                decoding="async"
-              />
-              <span v-if="entryStackLayers(entry).length === 0" class="search-placeholder t3-library-text"><CardCoverFallback :title="entry.title" :text="entry.coverText" /></span>
+            <EntryCardCover :api="api" :entry="entry" class="search-entry-stack">
               <span v-if="entry.likeCount > 0" class="search-like">👍 {{ entry.likeCount }}</span>
-            </div>
+            </EntryCardCover>
             <span class="search-meta"><strong class="t3-library-text">{{ entry.title }}</strong><small>{{ entry.type }}</small></span>
           </button>
         </article>
@@ -703,13 +693,19 @@ onMounted(() => {
 .pending-content-notice { padding: 0 0.65rem 0.65rem; }
 .author-name-alternates { font-size: 0.66rem; font-weight: 400; color: var(--text-muted); opacity: 0.72; }
 .search-card-main { display: block; width: 100%; padding: 0; border: 0; color: var(--text-primary); background: transparent; font: inherit; text-align: left; cursor: pointer; }
-.search-entry-stack { position: relative; aspect-ratio: 4 / 3; overflow: hidden; isolation: isolate; perspective: 28rem; perspective-origin: 50% 50%; transform-style: preserve-3d; }
-.search-entry-image { position: absolute; display: block; box-sizing: border-box; border: 1px solid var(--border-subtle); box-shadow: 0 0.2rem 0.5rem rgb(15 23 42 / 18%); transform-style: preserve-3d; }
+.search-entry-stack {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  --entry-cover-border: var(--border-subtle);
+  --entry-cover-radius: 0;
+  --entry-cover-shadow: 0 0.2rem 0.5rem rgb(15 23 42 / 18%);
+}
 .search-placeholder { display: grid; min-height: 8rem; place-items: center; color: var(--tag-text); background: var(--tag-background); font-size: 2rem; font-weight: 850; }
 /* Cover the slot exactly, as the Gallery grid does; the base rule still sizes the Author card's
    own letter block, which has no cover box to fill. */
 .search-entry-stack .search-placeholder { position: absolute; inset: 0; height: 100%; min-height: 0; }
-.search-like { position: absolute; z-index: 20; bottom: 0.35rem; left: 0.35rem; padding: 0.1rem 0.35rem; border-radius: 999px; color: white; background: rgb(15 23 42 / 72%); font-size: 0.68rem; }
+.search-like { position: absolute; z-index: 20; bottom: 0.35rem; left: 0.35rem; padding: 0.1rem 0.35rem; border-radius: 999px; color: white; background: rgb(15 23 42 / calc(72% * var(--box-opacity, 1))); font-size: 0.68rem; }
 .search-meta { display: grid; gap: 0.2rem; padding: 0.75rem; }
 .search-meta small { color: var(--text-muted); }
 .search-author-covers { display: grid; min-height: 8rem; grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr); background: var(--tag-background); }
@@ -720,10 +716,10 @@ onMounted(() => {
 .search-tag-list small, .muted, .search-empty { color: var(--text-muted); }
 .search-empty { margin: 1.5rem 0; text-align: center; }
 .primary-button, .back-button { font: inherit; cursor: pointer; }
-.primary-button { padding: 0.7rem 1rem; border: 1px solid var(--accent); border-radius: 0.7rem; color: white; background: var(--accent); font-weight: 750; }
+.primary-button { padding: 0.7rem 1rem; border: 1px solid var(--accent); border-radius: 0.7rem; color: white; background: var(--accent-fill); font-weight: 750; }
 .primary-button:disabled { opacity: 0.55; cursor: default; }
 .back-button { justify-self: start; border: 0; color: var(--accent); background: transparent; }
 .eyebrow { margin: 0 0 0.35rem; color: var(--accent); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
-.error-message { margin: 0; padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: #fff0f0; }
+.error-message { margin: 0; padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: var(--error-fill); }
 @media (max-width: 34rem) { .search-main-form { grid-template-columns: 1fr; } }
 </style>

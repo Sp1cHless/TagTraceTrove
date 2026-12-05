@@ -77,9 +77,9 @@ USB 可选入口：发行目录 `Install-Android.cmd -AdbPath D:\platform-tools\
 
 需要手动指定大版本或小版本时，先设置 `release.json` 的版本及更大的 Android code，再运行 `Release.bat -KeepVersion`。该模式要求两个值均高于既有发行记录。构建失败不会回退已经分配的版本；修复后直接重跑，默认自动选择下一个版本。成功后应将更新后的 `release.json` 一并提交，并使用与产物一致的 Git 标签。
 
-构建电脑需要：已安装并兼容的项目 Node 依赖、.NET 10 SDK、JDK 21、Android SDK/build-tools 36.0.0、现有 Release 签名私钥、Python 3.11 及 SiteProbe 的 browser/media 依赖、Windows x64 OpenSSL 3（含配套 DLL）。这些是构建依赖，不是用户安装要求。脚本优先检测当前项目运行环境；可用 `-NodePath`、`-PythonBase`、`-PythonPackages`、`-OpenSslDirectory`、`-JavaHome`、`-AndroidSdk` 指定路径。首次打包可能联网获取 .NET 自包含运行时、Node 版本对应的第三方授权说明和 Playwright Chromium；`-NodeLicenseFile` 可指定 Node 安装包自带的 LICENSE，`-BrowserDirectory` 可使用与已安装 Playwright 版本匹配的预下载浏览器目录。
+构建电脑需要 Node 22、pnpm 和锁文件中的项目依赖，以及 .NET 10 SDK、JDK 21、Android SDK 与 Build Tools 36.0.0、现有 Release 签名私钥、Python 3.11、SiteProbe 的 `browser` 和 `media` 依赖及 Windows x64 OpenSSL 3（含配套 DLL）。脚本优先检测当前项目环境。可用 `-NodePath`、`-PythonBase`、`-PythonPackages`、`-OpenSslDirectory`、`-JavaHome`、`-AndroidSdk` 指定路径。首次打包可能联网获取 .NET 自包含运行时、Node 的授权说明，以及 Playwright 配套的 Chromium 和 Firefox。`-NodeLicenseFile` 可指定 Node 安装包自带的 LICENSE。`-BrowserDirectory` 可复用与已安装 Playwright 版本匹配的浏览器目录。
 
-产物位于 `.releases/版本/`：签名 APK、Windows ZIP、安装说明、USB 安装脚本、发布元数据和 `SHA256SUMS.txt`。桌面 ZIP 包含自包含 .NET 启动器、Node 原生依赖、便携 Python、SiteProbe 内置规则、Chromium 与 OpenSSL。ZIP 中不包含个人库、配对私钥、网站登录资料、抓取导出、Android 签名私钥或调试报告。`launcher-build` 与展开的桌面目录是本地中间产物，不需要上传。
+产物位于 `.releases/版本/`：签名 APK、Windows ZIP、安装说明、USB 安装脚本、发布元数据和 `SHA256SUMS.txt`。桌面 ZIP 包含自包含 .NET 启动器、Node 原生依赖、便携 Python、SiteProbe 内置规则、Chromium、Firefox 与 OpenSSL。ZIP 中不包含个人库、配对私钥、网站登录资料、抓取导出、Android 签名私钥或调试报告。`launcher-build` 与展开的桌面目录是本地中间产物，不需要上传。
 
 桌面和 APK 使用同一次 Web 构建；发布清单记录输入源码指纹、版本、APK 签名及文件哈希。构建期间输入改变则拒绝发布。缺少签名或签名变化会失败，不创建新私钥、不退回 debug。签名备份见 `spikes/001-android-webview-shell/RELEASE.md`。
 

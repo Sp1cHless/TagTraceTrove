@@ -20,6 +20,7 @@ inside it):
     [attr^=part]     div[id^=favorites_album_]  (starts-with match)
     a, b             selector list (union, document order)
     descendants      div.video-tags-wrapper div.single-video-tag a
+    direct children  div.grid > div
     *                any element
 
 Not supported on purpose: sibling combinators, pseudo-classes. A template
@@ -234,7 +235,20 @@ def select_all(root: Element, selector: str) -> list[Element]:
 
 
 def _select_single(root: Element, selector: str) -> list[Element]:
-    steps = [_parse_compound(step) for step in selector.split()]
+    steps: list[_Compound] = []
+    direct: list[bool] = []
+    child = False
+    for token in re.findall(r"(?:\[[^\]]*\]|[^\s>\[])+|>", selector):
+        if token == ">":
+            if not steps or child:
+                raise ValueError(f"unsupported selector: {selector!r}")
+            child = True
+        else:
+            steps.append(_parse_compound(token))
+            direct.append(child)
+            child = False
+    if child:
+        raise ValueError(f"unsupported selector: {selector!r}")
     if not steps:
         return []
 
@@ -250,9 +264,10 @@ def _select_single(root: Element, selector: str) -> list[Element]:
                         walk(child, depth + 1)
             # A descendant combinator may also match deeper inside the same
             # subtree, so keep descending even after a full match.
-        for child in node.children:
-            if isinstance(child, Element):
-                walk(child, depth)
+        if not direct[depth]:
+            for child in node.children:
+                if isinstance(child, Element):
+                    walk(child, depth)
 
     for child in root.children:
         if isinstance(child, Element):

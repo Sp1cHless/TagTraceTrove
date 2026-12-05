@@ -21,7 +21,7 @@ export interface OfflineSyncApi extends SnapshotDeltaApi {
 }
 
 export type OfflineDownloadResult =
-  | { ok: true; status: 'updated' | 'resnapshotted'; active: ActiveSnapshot }
+  | { ok: true; status: 'unchanged' | 'updated' | 'resnapshotted'; active: ActiveSnapshot }
   | { ok: false; reason: 'library-mismatch' | 'capability-mismatch' | 'incompatible' | 'pending-work' | 'network' | 'storage' | ApplyFailure['reason']; detail: string };
 
 export interface OfflineDownloadOptions {
@@ -58,7 +58,7 @@ export async function clearOfflineSnapshot(store: SnapshotStore): Promise<void> 
  * The v31 journal covers only some snapshot tables and its records are not
  * snapshot-shaped. Never treat an empty feed as a complete update or ack a
  * cursor from that feed. Complete snapshot deltas use a separate frozen,
- * server-owned baseline contract and the same full-candidate verification.
+ * snapshot transfer contract and the same full-candidate verification.
  */
 export async function downloadOfflineSnapshot(
   options: OfflineDownloadOptions,
@@ -105,7 +105,7 @@ export async function downloadOfflineSnapshot(
     await options.store.writeMeta(SNAPSHOT_MEDIA_KEY, media);
     await retryPendingSnapshotAck(options.api, options.store, capabilities, clientId);
     candidate = options.store.captureSnapshot && options.store.installSnapshot && options.store.compareSnapshotMeta
-      ? await fetchSnapshotCandidate(options.api, activeBefore, capabilities, clientId, media)
+      ? await fetchSnapshotCandidate(options.api, activeBefore, capabilities, clientId, media, true)
       : {snapshot: await options.api.fetchSyncSnapshot({media})};
     incoming = candidate.snapshot;
   } catch (cause) {
@@ -117,6 +117,17 @@ export async function downloadOfflineSnapshot(
     || incoming.header.snapshotFormatVersion !== capabilities.snapshotFormatVersion
   ) {
     return { ok: false, reason: 'capability-mismatch', detail: 'Snapshot identity changed during download' };
+  }
+  if (candidate?.unchanged) {
+    try {
+      const current = await options.store.captureSnapshot!();
+      if (!current.active || current.active.generationId !== activeBefore?.generationId || current.revision !== expectedRevision) {
+        return { ok: false, reason: 'storage', detail: 'Snapshot changed during update' };
+      }
+      return { ok: true, status: 'unchanged', active: current.active };
+    } catch (cause) {
+      return { ok: false, reason: 'storage', detail: cause instanceof Error ? cause.message : String(cause) };
+    }
   }
 
   const epochChanged = activeBefore !== null

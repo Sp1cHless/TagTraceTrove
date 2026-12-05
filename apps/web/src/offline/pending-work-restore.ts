@@ -3,7 +3,7 @@ import { conversionCascadeOwners } from './entry-multi-author.js';
 import { normalizeTag, pendingWorkFileSchema, syncReplayRequestSchema, syncSnapshotSchema, type SyncSnapshot, type SyncReplayRequest } from '@t3/shared';
 import { operationFingerprint, type PendingSyncOperation } from './outbox-store.js';
 import type { StagedMediaUpload } from './media-outbox-store.js';
-import { readLocalFinalState, type LocalFinalState } from './local-final-state.js';
+import { readLocalFinalState, sameLocalDeleteIntent, type LocalFinalState } from './local-final-state.js';
 import { randomUuid } from './random-id.js';
 
 export const MAX_RESTORE_FILE_BYTES = 96 * 1024 * 1024;
@@ -104,8 +104,13 @@ export function planPendingWorkRestore(work: PreparedPendingWork, clientId: stri
     if (!live) { operations.push(row); rows.set(uid(row.opId),row); }
   }
   const union = [...existing,...operations];
+  const deletedLocally = new Map(localFinalState?.deleted.map(intent => [uid(intent.entryUid), intent]));
   // Existing same-owner work must never be reordered behind older restored work.
   for (const row of operations) {
+    const deletion = row.entityKind === 'entry' ? deletedLocally.get(uid(row.entityUid)) : undefined;
+    if (deletion && deletion.compiledOpId !== row.opId) {
+      throw new Error('A locally deleted Entry cannot accept later restored edits; nothing was restored');
+    }
     if (existing.some(live=>live.entityKind===row.entityKind && uid(live.entityUid)===uid(row.entityUid)
       && (live.clientCreatedAt > row.clientCreatedAt || live.baseVersion > row.baseVersion))) {
       throw new Error('Newer local edits already exist for this item; nothing was restored');
@@ -274,12 +279,15 @@ export function planPendingWorkRestore(work: PreparedPendingWork, clientId: stri
     // Keep the original create even if its authoritative Entry is already present.
     if (row.existingEntry ? !payload.entries.some(entry=>entry.syncUid && uid(entry.syncUid)===uid(row.entryUid)) : !union.some(op=>op.operationKind==='entry.create' && uid(op.entityUid)===uid(row.entryUid))) throw new Error('A staged image is missing its original Entry create');
   }
-  const intents=[...(work.localFinalState?.media.filter(row=>!row.compiled)??[]),...(work.localFinalState?.deleted.filter(row=>!row.compiledOpId)??[])];
-  const identical=intents.filter(row=>[...(localFinalState?.media??[]),...(localFinalState?.deleted??[])].some(existing=>jsonEqual(existing,row))).length;
-  return {operations,media,preview:{operationCount:work.operations.length+intents.length,mediaCount:work.media.length,
-    binaryBytes:work.media.reduce((sum,row)=>sum+row.byteLength,0),snapshotIdentity,addedOperations:operations.length+intents.length-identical,addedMedia:media.length,
+  const mediaIntents = work.localFinalState?.media.filter(row => !row.compiled) ?? [];
+  const deleteIntents = work.localFinalState?.deleted.filter(row => !row.compiledOpId) ?? [];
+  const intentCount = mediaIntents.length + deleteIntents.length;
+  const identical = mediaIntents.filter(row => localFinalState?.media.some(existing => jsonEqual(existing, row))).length
+    + deleteIntents.filter(row => localFinalState?.deleted.some(existing => sameLocalDeleteIntent(existing, row))).length;
+  return {operations,media,preview:{operationCount:work.operations.length+intentCount,mediaCount:work.media.length,
+    binaryBytes:work.media.reduce((sum,row)=>sum+row.byteLength,0),snapshotIdentity,addedOperations:operations.length+intentCount-identical,addedMedia:media.length,
     identicalOperations:work.operations.length-operations.length+identical,identicalMedia:work.media.length-media.length,
-    scope:work.operations.length || work.media.length || intents.length ? 'This device and current library only' : 'Empty file: no work to restore'}};
+    scope:work.operations.length || work.media.length || intentCount ? 'This device and current library only' : 'Empty file: no work to restore'}};
 }
 
 const jsonEqual=(left:unknown,right:unknown)=>JSON.stringify(left)===JSON.stringify(right);

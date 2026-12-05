@@ -268,17 +268,20 @@ retint automatically:
 --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--surface));
 ```
 
-### 2.5 Optional image-background layer (rules fixed, feature not built)
+### 2.5 Custom background
 
-The layering is fixed as: **background image → full-page light/dark scrim → content panel
-→ text and controls.** The image is blurred at the bottom layer only; individual controls
-or cards must not each run a backdrop blur. Panels are opaque by default; when an image
-background is enabled the initial design value is 94% panel-background opacity, raised to
-fully opaque if real-background readability demands it. Opacity applies to the panel
-background color only — never to the panel container's `opacity`. Background and accent
-may be chosen independently; the first automatic palette match only maps onto the existing
-six presets and manual override is kept. Full dynamic palette generation is deferred.
-This stage adds no setting and no upload UI.
+Settings lets users choose, replace, or remove a local wallpaper. `stores/wallpaper.ts` stores the image in the
+client's `t3-appearance` IndexedDB and the transparency percentage in local preferences. Each browser or Android
+WebView has its own settings. The image is centered, scaled proportionately to fit the viewport, and repeated to
+fill any remaining space. The page layers the blurred wallpaper, a light or dark scrim, panel fills, then controls.
+The slider adjusts panel fills from 0% to 100% transparency, with a default of 6%.
+
+Settings, the Entry and Author collection menus, and the phone navigation drawer and top bar draw a
+viewport-aligned copy of the wallpaper within their own bounds via `WallpaperBackdrop.vue`. Transparent fills reveal the wallpaper
+while these surfaces cover underlying page content. The phone top bar uses the shared panel radius and an
+accent border while Settings or the drawer is open. The drawer's wallpaper layer is mounted before opening. A CSS
+transform offsets the drawer's slide to keep the image aligned during both opening and closing. With wallpaper active, the Gallery list uses a
+transparent scrollbar track and a translucent thumb. Removing the wallpaper restores the solid theme surfaces.
 
 ### 2.6 Contrast requirements
 
@@ -298,9 +301,15 @@ The canonical UX rule list. These are decisions, not suggestions.
 
 Current Gallery cards have two layouts, selected by the layout control beside the Gallery heading. Vertical is the
 default; horizontal uses a portrait cover at the left and a four-line-clamped title at the right, with at most two
-columns and twice the configured rows. Each card starts at its column's left edge, including the right-hand column at
-the page's centre axis. Narrow screens use one column. The server stores the choice per Gallery; changing it requires
+columns and twice the configured rows. Each card starts at its column's left edge. Narrow mouse-driven windows use
+one horizontal column. The server stores the choice per Gallery; changing it requires
 a connection, independently of the partition control.
+
+The desktop column setting sits below rows per page and offers two to six columns, with six as the default. It is
+stored in the browser and applies to the vertical paged grids and the author's work grid. Narrower viewports cap the
+vertical grid at three columns through 52 rem and two through 30 rem. The effective column count determines page size.
+`card-grid-layout.ts` fixes the Android shell and touch-only browsers to two columns in both layouts. Settings keeps
+the row control, with two times the configured rows at or below 44 rem or in horizontal layout.
 
 Image-less cards use `CardCoverFallback`: first readable Content, then tags, then the title's first letter. The
 placeholder fills the exact cover box with absolute inset and `min-height: 0`, keeping its four lines vertically
@@ -318,8 +327,8 @@ cannot replace the current Gallery or restore a deleted Entry.
 - Complexity must be earned by real usage.
 - Entry card stacks preserve each cover/preview's natural aspect ratio; page depth comes
   from perspective, side rotation, and offsets — **not** square padding or cropping.
-- All work cards (Gallery, Recently viewed, View later, Collection members, tag results)
-  reuse the shared `EntryCard.vue`; never re-implement card layout per page.
+- Work cards reuse `EntryCard.vue` where they share the same shell, and `EntryCardCover.vue`
+  owns cover rendering and pointer feedback across all work-card variants.
 - Sidebar entries are **top-priority navigation**: clicking any entry must switch views
   immediately from any depth.
 - A back button returns to the view the user actually came from, never to a blank or
@@ -347,6 +356,8 @@ cannot replace the current Gallery or restore a deleted Entry.
   at the top, while Back restores the exact scroll position, pagination, active tab,
   sort/filter context, and immediate parent path. Nested Author/Directory/Entry and
   Collection/Entry paths preserve each level independently.
+- Author work pagination realigns to the works section after the new cards render and allows room for
+  the sticky header. Pagination inside an Author Directory returns to the directory top.
 - The top-bar Back control invokes the same hierarchy as each page's local Back and is
   **disabled on Home**; Entry and Author details keep a fixed 44×44 lower-right control
   for scrolling to the current page top.
@@ -380,8 +391,11 @@ files most relevant to desktop visual work.
 | `apps/web/src/components/IconButton.vue` | ~36 | Pure icon button wrapper |
 | `apps/web/src/components/icons.ts` | ~101 | Icon vocabulary (`IconName` + inline SVG markup) |
 | `apps/web/src/i18n.ts` | ~2256 | en / zh-CN copy boundary (flat dictionaries) |
-| `apps/web/src/stores/preferences.ts` | ~211 | Entry/Author View later sync store, plus device-local prefs (show hideable galleries, rows, accent) |
+| `apps/web/src/stores/preferences.ts` | ~211 | Entry/Author View later sync store, plus device-local visibility, rows, columns, and accent preferences |
+| `apps/web/src/card-grid-layout.ts` | | Shared column and page-size rules |
 | `apps/web/src/entry-media-stack.ts` | ~57 | Cover/preview stack geometry |
+| `apps/web/src/components/EntryCardCover.vue`, `EntryStackFit.vue` | | Shared cover gestures and size-aware stack frame |
+| `apps/web/src/stores/wallpaper.ts`, `components/WallpaperBackdrop.vue` | | Local wallpaper preferences and aligned overlay masking |
 | `apps/web/src/armable.ts` | ~42 | Two-step arm/confirm destructive pattern |
 | `apps/web/src/navigation-memory.ts` | ~25 | Per-view ephemeral navigation state |
 | `apps/web/index.html` | ~43 | Web entry and viewport |
@@ -395,11 +409,11 @@ tests against migrated SQLite databases.
 
 ## 5. Shared components & cards
 
-### 5.1 `EntryCard.vue` — the single work card
+### 5.1 Shared work cards
 
-`components/EntryCard.vue` is the **only** work card. Gallery, Recently viewed, View
-later, Collection members, Random, Search and tag results must all reuse it. Visual source
-of truth is the Gallery grid card (stacked covers + title + type + optional note).
+`components/EntryCard.vue` provides the shared work-card shell for Home, Author, Recently
+viewed, View later, Collection members and Random. Gallery, Search, tag results and batch
+review use `EntryCardCover.vue` directly inside their view-specific shells.
 
 Interface:
 
@@ -428,8 +442,14 @@ slot: 'corner'
   It emits `open`; the parent owns navigation.
 - The media stack uses `entryStackLayers(entry)` from `entry-media-stack.ts`, rendered
   through `LazyCardImage`, with per-layer geometry from `entryStackLayerStyle(index, n)`.
-  The stack keeps each cover's natural aspect ratio; depth comes from perspective
-  (`perspective: 28rem`), side rotation and offsets — no cropping to squares.
+  The stack keeps each cover's natural aspect ratio. Perspective, side rotation and offsets give the stack depth.
+  From 256 px, the cover frame progressively reduces the tilt and shifts the group right. At 384 px and above the
+  multi-image stack uses an 18° resting tilt and about 4 px of right inset. The user accepted the wide-card adjustment
+  on 2026-12-05.
+- After 500 ms of mouse hover or touch hold, a single cover shakes once. For multiple images, the front image
+  slides right and fades to the back as the other images advance. While the gesture continues, the stack rotates
+  every 2 seconds. Pointer exit or touch release restores the original order with a brief fade. Scrolling cancels
+  the touch hold and a short tap opens the work. Reduced motion keeps the cover static.
 - Empty stack falls back to a single-letter placeholder using the tag palette.
 - `note` renders under the type as `data-testid="shared-card-note"`.
 - A `corner` slot lets a page add a corner control without changing the shared media
@@ -539,9 +559,8 @@ The core idea is "welcome page + continue entry", not a data center.
 
 ### 6.4 Ambient summary (not a stat card)
 
-Home must **not** show `248 Entries | 12 Galleries | 36 Views | 8 Added Today`. Instead the
-hero's right side shows one line at a time, cycling roughly every **5.2 s** (guide says
-~5–6 s):
+The desktop hero shows one summary at a time, cycling every **5.2 s**. The Android shell and touch-only browsers
+omit the summary and its timer. The desktop messages are:
 
 1. `Now holding 248 entries`
 2. `You have 12 galleries`
@@ -637,37 +656,21 @@ Back                → Home
 Must **never** happen again: `Back → random first Gallery`, or
 `Back → legacy Create Gallery empty page`.
 
-### 6.10 Components and data adapter
+### 6.10 Components and data
 
-- Do not over-split. First version: `pages/HomePage.vue`, plus (optionally)
-  `components/HomeAmbientSummary.vue` and `components/HomeRecentEntries.vue`; the gallery
-  preview may stay inline in `HomePage.vue`. (Shipped: everything is inline in
-  `HomePage.vue`.)
-- If `EntryCard.vue` exists, reuse its compact variant — never fork a second full EntryCard.
-- `HomePage.vue` must not scatter API calls. Use a thin adapter:
-
-  ```ts
-  interface HomeData {
-    entryCount: number;
-    galleryCount: number;
-    recentViews: EntrySummary[];
-    galleryPreview: GallerySummary[];
-  }
-  ```
-
-  If sources are independent, `Promise.allSettled([...])` so a failed `recentViews` does
-  not blank the whole page.
+`HomePage.vue` fetches the Gallery summaries and four recently viewed Entries through `GalleryApi`.
+It shows up to three Gallery shortcuts and uses `EntryCard.vue` for the works. The shell can reload
+the mounted Home when the connection mode changes, so recent activity can refresh from the desktop
+after a snapshot-first start.
 
 ### 6.11 Loading / error / responsive / motion
 
 - No full-screen spinner. Hero title and CTA appear immediately; ambient uses a one-line
   skeleton; recent uses fixed-height skeleton cards.
-- Partial request failure degrades locally ("Unable to load recently viewed right now.")
-  — never replace the whole page with `Failed to load Home`.
-- Responsive: desktop ≥1024 → hero copy ~65% / ambient ~35%, recent 4 cards; tablet → hero
-  stacks, recent 2 columns; mobile → welcome → CTA → ambient → recent. Prefer CSS Grid /
-  media queries, not JS width checks. (Shipped breakpoint: hero stacks and recent drops to
-  2 columns at ≤64rem, gallery grid to 1 column.)
+- The welcome area stays visible during loading. Empty and all-hidden libraries have distinct onboarding states.
+- Responsive: wide desktop allocates two columns to the hero copy and summary. At ≤64rem the hero stacks,
+  recently viewed uses two columns, and gallery shortcuts use one. Phone Home shows the greeting and creation
+  action followed by recently viewed and gallery shortcuts.
 - Motion: only (1) ambient fade + translateY ~300ms, (2) entry hover `translateY(-2px)`
   ~150ms, (3) CTA reuses existing button hover/pressed. **No** hero parallax, continuous
   floating, infinite bounce, autoplay card carousel, background particles, or count-up
@@ -705,10 +708,10 @@ Test checklist:
 2. Home does not depend on a "first Gallery" existing.
 3. Back no longer drops into a legacy empty Gallery.
 4. Hero is the first visual layer, not a statistic.
-5. Statistics appear one at a time, lightly auto-rotated.
+5. Desktop statistics appear one at a time. The phone hero goes straight to recently viewed and galleries.
 6. Recent View is the main "continue" entry.
 7. No content → naturally becomes "add your first entry" onboarding.
-8. A single Home API failure does not make the whole page unusable.
+8. Home shows the welcome area and its creation action during loading.
 9. No heavy library is added.
 10. Gallery / Entry existing business semantics are not changed.
 
@@ -1019,7 +1022,7 @@ previous animation.
 ### 8.6 Collection button & dropdown
 
 `folder` is the Collection base graphic; `folder-plus` is the "add to Collection" menu
-trigger on the entry detail page.
+trigger on the Entry and Author detail pages.
 
 - Trigger carries `aria-haspopup="menu"`, `:aria-expanded="collectionMenuOpen"` and
   `aria-controls`.
@@ -1031,10 +1034,9 @@ trigger on the entry detail page.
 - How the list marks items already containing the entry follows existing checkbox /
   selected / disabled logic; no new Check icon is required.
 - Icon click feedback: 100ms `scale(0.94)` then restore.
-- Dropdown appears below / lower-right of the button; `transform-origin` points at the
-  trigger. Enter: 150ms `opacity 0 → 1` and `translateY(-4px) → 0`; exit: ~100ms reverse.
-- Animation must not change the menu's final size or push page content; keep it floating.
-  Click-outside, Escape, and close-on-select keep their existing behaviour.
+- The floating menu opens below the trigger or above it when space requires. Its scrollable list sits over
+  the wallpaper mask. With a wallpaper active, the entry animation translates the menu while the mask
+  stays opaque. Membership changes keep the menu available for further selection. Clicking outside closes it.
 
 ### 8.7 View later Clock
 

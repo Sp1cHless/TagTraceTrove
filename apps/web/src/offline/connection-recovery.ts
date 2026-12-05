@@ -20,7 +20,7 @@ export const RECOVERY_RETRY_BASE_MS = 500;
 export const RECOVERY_RETRY_MAX_MS = 4_000;
 
 export interface ConnectionRecoveryOptions {
-  probe(): Promise<unknown>;
+  probe(onResponse: () => void): Promise<unknown>;
   isOffline(): boolean;
   isVisible(): boolean;
   onProbeFailure?(error: unknown): void;
@@ -30,6 +30,7 @@ export interface ConnectionRecoveryOptions {
   onlineIntervalMs?: number;
   /** Deadline for the warning only; the native request remains in flight. */
   probeTimeoutMs?: number;
+  reportProbeTimeout?(): boolean;
   windowTarget: EventTargetLike;
   documentTarget: EventTargetLike;
 }
@@ -74,6 +75,7 @@ export function startConnectionRecovery(options: ConnectionRecoveryOptions): () 
     const wasOffline = options.isOffline();
     let notified = false;
     const deadline = options.probeTimeoutMs === undefined ? undefined : globalThis.setTimeout(() => {
+      if (options.reportProbeTimeout?.() === false) return;
       notified = true;
       if (!stopped) {
         failures += 1;
@@ -82,7 +84,9 @@ export function startConnectionRecovery(options: ConnectionRecoveryOptions): () 
       }
     }, options.probeTimeoutMs);
     try {
-      void options.probe().then(() => {
+      void options.probe(() => {
+        if (deadline !== undefined) globalThis.clearTimeout(deadline);
+      }).then(() => {
         failures = 0;
         clearRetry();
         if (!stopped) options.onProbeSuccess?.(wasOffline || options.isOffline());

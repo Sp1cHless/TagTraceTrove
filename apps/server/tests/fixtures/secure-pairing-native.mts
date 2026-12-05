@@ -21,7 +21,9 @@ const assetRoot = join(directory,'assets');
 await mkdir(join(assetRoot,'entries','1'),{recursive:true});
 await writeFile(join(assetRoot,'entries','1','cover.webp'),Buffer.from('native-media-proof'));
 const options = { configDirectory: join(directory,'auth'), libraryId: getSyncIdentity(database).libraryId,
- hostname: address, advertisedHost: address, fetch: async(request:Request) => {
+ hostname: process.env.T3_PAIRING_SAN_MISMATCH === '1' ? '0.0.0.0' : address,
+ advertisedHost: process.env.T3_PAIRING_SAN_MISMATCH === '1' ? '10.250.250.250' : address,
+ fetch: async(request:Request) => {
    const path=new URL(request.url).pathname;let image: {kind:string;ordinal:number}|undefined;
    let operation:{operationKind:string}|undefined;
    if(path==='/api/sync/replay'){const body=await request.clone().text();nativeReplayBodies.push(body);operation=JSON.parse(body);}
@@ -41,7 +43,13 @@ const options = { configDirectory: join(directory,'auth'), libraryId: getSyncIde
 let runtime = await startSecurePairingListener({...options,port:0});
 const port = Number(new URL(runtime.endpoint).port);
 const output = (value: unknown) => process.stdout.write(JSON.stringify(value)+'\n');
-output(runtime.issue());
+if (process.env.T3_PAIRING_SAN_MISMATCH === '1') {
+  // The certificate is minted for 10.250.250.250 while the listener is reachable at the
+  // real interface: a client that insists on hostname verification cannot complete the
+  // claim, a pin-only client can. The QR is rewritten to the dialable address on purpose.
+  const payload = runtime.issue();
+  output({ san: '10.250.250.250', dial: address, payload: { ...payload, endpoint: `https://${address}:${port}` } });
+} else output(runtime.issue());
 const { createServer: httpsServer } = await import('node:https');
 const { createServer: httpServer } = await import('node:http');
 let targetRequests = 0, targetAuthorization = 0, sourceAuthorization = 0;

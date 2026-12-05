@@ -108,7 +108,9 @@ def resolve(options: RunOptions) -> tuple[SiteTemplate, str, dict[str, str]]:
                 f"it accepts: {', '.join(fallback.targets)}"
             )
         template = get_site_for(options.site_key, options.target_kind)
-        matched = template.match_target(text)
+        requested = template.targets.get(options.target_kind)
+        info = requested.match(text) if requested else None
+        matched = (options.target_kind, info) if info is not None else None
         if matched is None:
             if options.target_kind and options.target_kind in template.targets:
                 # A capability one of the site's adapters has is a capability of the site. Two files
@@ -151,6 +153,8 @@ def resolve(options: RunOptions) -> tuple[SiteTemplate, str, dict[str, str]]:
                 f"it accepts: {', '.join(template.targets)}"
             )
         return template, matched[0], matched[1]
+    if options.target_kind:
+        return resolve_input(options.raw_input, target_kind=options.target_kind)
     return resolve_input(options.raw_input)
 
 
@@ -168,9 +172,14 @@ def _template_that_reads(site_key: str, kind: str | None,
             rule = candidate.targets.get(candidate_kind)
             if rule is None:
                 continue
-            matched = candidate.match_target(text)
-            if matched is not None and matched[0] == candidate_kind:
-                return candidate, candidate_kind, matched[1]
+            if kind:
+                info = rule.match(text)
+                if info is not None:
+                    return candidate, candidate_kind, info
+            else:
+                matched = candidate.match_target(text)
+                if matched is not None and matched[0] == candidate_kind:
+                    return candidate, candidate_kind, matched[1]
             if not _looks_like_an_address(text) and rule.accepts_name:
                 return candidate, candidate_kind, {"id": text, "user": text}
     return None

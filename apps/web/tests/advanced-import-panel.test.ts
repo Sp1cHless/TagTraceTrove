@@ -387,6 +387,59 @@ describe('the advanced import page', () => {
     // which failed this test once for no reason in the code. It gets its own budget.
   }, 15_000);
 
+  it('keeps polling a completed review until a delayed Export returns its selection', async () => {
+    const reviewResult = {
+      ...RESULT, works: null, export: null,
+      review_html: '/home/siteprobe/export/demo_test/search_x/review.html',
+    };
+    const selectionPath = '/home/siteprobe/export/demo_test/search_x/selection_x.json';
+    let exported = false;
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { wrapper, client } = await mounted({
+      siteprobeResolve: vi.fn(async () => matched('search')),
+      startSiteprobeRun: vi.fn(async (request) => 'selection' in request
+        ? runSnapshot({ id: 'selection-2', command: 'selection', input: selectionPath })
+        : runSnapshot({ kind: 'search', review: true })),
+      getSiteprobeRun: vi.fn(async (id) => id === 'selection-2'
+        ? runSnapshot({ id, command: 'selection', status: 'done', result: RESULT })
+        : runSnapshot({
+          kind: 'search', review: true, status: 'done', result: reviewResult,
+          selection: exported ? selectionPath : null,
+          events: [{ event: 'review', site: 'demo.test', kind: 'search', ref: 'x',
+            listing: '/home/siteprobe/export/demo_test/search_x',
+            review_html: reviewResult.review_html, summary: {}, warnings: [] }],
+        })),
+    });
+    try {
+      await wrapper.get('[data-testid="siteprobe-address"]').setValue('https://demo.test/search/x');
+      await wrapper.get('[data-testid="siteprobe-address"]').trigger('change');
+      await sleep(0);
+      vi.useFakeTimers();
+      await wrapper.get('[data-testid="siteprobe-run"]').trigger('click');
+      await vi.advanceTimersByTimeAsync(600);
+      await wrapper.get('[data-testid="siteprobe-filter"]').trigger('click');
+      await vi.advanceTimersByTimeAsync(600);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(client.getSiteprobeRun).toHaveBeenCalledTimes(3);
+      expect(wrapper.find('[data-testid="siteprobe-waiting"]').exists()).toBe(true);
+      expect(client.startSiteprobeRun).toHaveBeenCalledTimes(1);
+
+      exported = true;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(client.startSiteprobeRun).toHaveBeenLastCalledWith({ selection: selectionPath });
+      expect(client.startSiteprobeRun).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(client.previewSiteProbeExportPath).toHaveBeenCalledWith(RESULT.export);
+      expect(wrapper.emitted('preview')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(client.startSiteprobeRun).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+      openSpy.mockRestore();
+    }
+  });
+
   it('offers the sign-in door for a playlist that needs one', async () => {
     const { wrapper, client } = await mounted({
       siteprobeResolve: vi.fn(async () => matched('favorite')),

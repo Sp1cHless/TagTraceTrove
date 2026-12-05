@@ -65,6 +65,32 @@ def site_key_for(document: dict[str, Any], selection_path: Path) -> str:
     )
 
 
+def _selected_cards(document: dict[str, Any], chosen: list[str]) -> list[dict[str, Any]] | None:
+    """Use the saved card addresses when every requested id has exactly one."""
+    snapshot = document.get("selected_items")
+    if not isinstance(snapshot, list):
+        return None
+    wanted = set(chosen)
+    indexed: dict[str, dict[str, Any]] = {}
+    for card in snapshot:
+        if not isinstance(card, dict):
+            continue
+        identifier = str(card.get("source_id") or "")
+        if identifier not in wanted:
+            continue
+        address = card.get("detail_url") or card.get("url")
+        if identifier in indexed or not isinstance(address, str) or not address.strip():
+            return None
+        restored = dict(card)
+        # The review page localises covers; a work reader expects the source URL.
+        if card.get("cover_source"):
+            restored["cover_url"] = card["cover_source"]
+        indexed[identifier] = restored
+    if wanted - indexed.keys():
+        return None
+    return [indexed[identifier] for identifier in chosen]
+
+
 def run_selection(selection_path: Path, *, project_root: Path, workers: int = 4,
                   progress=print) -> Path:
     path = Path(selection_path).resolve()
@@ -100,13 +126,7 @@ def run_selection(selection_path: Path, *, project_root: Path, workers: int = 4,
 def _export_generically(template, fetcher, document: dict[str, Any],
                         chosen: list[str], *, export_root: Path, project_root: Path,
                         workers: int, progress) -> Path:
-    """List the works again, keep the picks, and fetch only those.
-
-    A generic review stores no state: the selection names the listing it came from
-    (`target_kind` + `target_ref`), so re-listing resolves the ids. That keeps the
-    flow stateless, and re-listing is cheap — a search page is a handful of
-    requests against the hundreds of works it describes.
-    """
+    """Read the saved picks directly; re-list only older, incomplete selections."""
     from . import canonical, export_layout, taxonomy
     from .extract import extract_work
     from .runner import RunOptions
@@ -121,10 +141,6 @@ def _export_generically(template, fetcher, document: dict[str, Any],
             "this selection does not name the listing it came from "
             "(target_kind / target_ref), so its works cannot be re-listed"
         )
-    cards_hook = optional_list_cards(fetcher)
-    if cards_hook is None:
-        raise ValueError(f"site {template.key!r} cannot re-list a {kind}")
-
     listing = export_layout.listing_dir(
         project_root, template, str(document.get("listing") or f"{kind}_{ref['id']}"),
     )
@@ -137,7 +153,14 @@ def _export_generically(template, fetcher, document: dict[str, Any],
     # URL recipe, and the selection names where it came from.
     scan_options["target_url"] = str(document.get("source_url") or "")
 
-    cards = list(cards_hook(template, kind, ref, scan_options))
+    cards = _selected_cards(document, chosen)
+    if cards is None:
+        cards_hook = optional_list_cards(fetcher)
+        if cards_hook is None:
+            raise ValueError(f"site {template.key!r} cannot re-list a {kind}")
+        cards = list(cards_hook(template, kind, ref, scan_options))
+    else:
+        progress(f"using {len(cards)} saved selected work(s); listing scan skipped")
     wanted = [card for card in cards if str(card.get("source_id")) in set(chosen)]
     missing = sorted(set(chosen) - {str(card.get("source_id")) for card in cards})
     if missing:

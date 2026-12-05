@@ -363,7 +363,8 @@ import { executeSearchRun } from '../source-maintenance/job-manager.js';
 import { commitSourceMaintenanceRun, CommitConflictError, CommitStaleError } from '../source-maintenance/commit-service.js';
 import { getSourceAdapter, probeTargetHomepage } from '../source-maintenance/adapter-registry.js';
 import { readSnapshotDelta, rememberSnapshot } from '../sync/snapshot-delta.js';
-import { syncDeltaRequestSchema, syncDeltaPageSchema } from '@t3/shared';
+import { readSnapshotBlocks } from '../sync/snapshot-blocks.js';
+import { syncDeltaRequestSchema, syncDeltaPageSchema, snapshotBlockRequestSchema } from '@t3/shared';
 import { ackSyncChanges, buildSyncCapabilities, buildSyncSnapshot, getSyncIdentity, readSyncChanges, SyncFeedConflict } from '../sync/sync-service.js';
 import { replaySyncMediaUpload, SyncMediaUploadError } from '../sync/media-replay-service.js';
 import { replayEntryMediaOperation, replaySyncOperation } from '../sync/replay-service.js';
@@ -2191,6 +2192,11 @@ export function createApiApp(database: T3Database, options: ApiAppOptions = {}):
   app.post('/api/sync/delta', async (context) => {
     const input = await parseJson(context.req.raw, syncDeltaRequestSchema);
     return context.json(syncDeltaPageSchema.parse(readSnapshotDelta(database, input)));
+  });
+
+  app.post('/api/sync/blocks', async (context) => {
+    const input = await parseJson(context.req.raw, snapshotBlockRequestSchema);
+    return context.json(readSnapshotBlocks(database, input));
   });
 
   app.get('/api/sync/changes', (context) => {

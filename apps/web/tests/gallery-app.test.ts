@@ -3625,27 +3625,55 @@ describe('GalleryApp', () => {
     scrollTo.mockRestore();
   });
 
-  it('returns to the Author page when the opened work is deleted', async () => {
+  it('keeps the Author page visible during a detail read and supports consecutive deletes without reloading it', async () => {
     const api = createMemoryApi();
+    const getEntry = api.getEntry.bind(api);
+    let releaseDetail!: () => void;
+    const detailGate = new Promise<void>(resolve => { releaseDetail = resolve; });
+    api.getEntry = async id => {
+      if (id === 1) await detailGate;
+      return getEntry(id);
+    };
+    const query = vi.spyOn(api, 'queryEntryPage');
     const wrapper = mount(GalleryApp, { props: { api } });
     await flushPromises();
 
     await wrapper.get('[data-testid="author-navigation"]').trigger('click');
     await wrapper.get('[data-author-id="9"]').trigger('click');
     await flushPromises();
+    const information = wrapper.get('[data-testid="author-information-board"]').element;
+    const next = wrapper.get('[data-author-work-id="2"]').element;
+    query.mockClear();
     await wrapper.get('[data-author-work-id="1"] .author-card-main').trigger('click');
     await flushPromises();
-    await wrapper.get('[data-testid="start-entry-editing"]').trigger('click');
-    const deleteButton = wrapper.get('[data-testid="delete-entry"]');
-    await deleteButton.trigger('click');
-    await deleteButton.trigger('click');
+    expect(wrapper.get('[data-author-work-id="2"]').isVisible()).toBe(true);
+    expect(wrapper.find('[data-testid="entry-detail"]').exists()).toBe(false);
+    releaseDetail();
     await flushPromises();
 
-    expect(wrapper.get('[data-testid="author-information-board"]').text()).toContain('Hypergryph');
+    async function deleteCurrent(): Promise<void> {
+      await wrapper.get('[data-testid="start-entry-editing"]').trigger('click');
+      const deleteButton = wrapper.get('[data-testid="delete-entry"]');
+      await deleteButton.trigger('click');
+      await deleteButton.trigger('click');
+      await flushPromises();
+    }
+    await deleteCurrent();
+    expect(wrapper.get('[data-testid="author-information-board"]').element).toBe(information);
+    expect(wrapper.find('[data-author-work-id="1"]').exists()).toBe(false);
+    expect(wrapper.get('[data-author-work-id="2"]').element).toBe(next);
+    expect(wrapper.get('[data-author-work-id="2"]').isVisible()).toBe(true);
+    await wrapper.get('[data-author-work-id="2"] .author-card-main').trigger('click');
+    await flushPromises();
+    await deleteCurrent();
+    expect(wrapper.get('[data-testid="author-information-board"]').element).toBe(information);
+    expect(wrapper.find('[data-author-work-id="2"]').exists()).toBe(false);
+    expect(wrapper.get('[data-author-work-id="3"]').isVisible()).toBe(true);
+    expect(query).not.toHaveBeenCalled();
     expect(wrapper.find('[data-testid="gallery-main"]').exists()).toBe(false);
   });
 
-  it('waits for an Author second page to render before restoring its Entry scroll position', async () => {
+  it('restores the retained Author second page and scroll while a refresh is still pending', async () => {
     const api = createMemoryApi();
     const originalGetAuthor = api.getAuthor.bind(api);
     const originalQueryEntryPage = api.queryEntryPage.bind(api);
@@ -3712,7 +3740,9 @@ describe('GalleryApp', () => {
 
     void wrapper.get('[data-testid="top-bar-back"]').trigger('click');
     await flushPromises();
-    expect(scrollTo).not.toHaveBeenCalledWith({ top: 420, left: 0, behavior: 'auto' });
+    expect(scrollTo).toHaveBeenCalledWith({ top: 420, left: 0, behavior: 'auto' });
+    expect(wrapper.get('.author-works .pagination span').text()).toContain('2 of 2');
+    expect(wrapper.get(`[data-author-work-id="${sourceId}"]`).element).toBe(sourceWork.element);
 
     releaseRestoredPage?.();
     await flushPromises();
@@ -4096,7 +4126,7 @@ describe('GalleryApp', () => {
     await button.trigger('click');
     await flushPromises();
     expect(deleteEntry).toHaveBeenCalledOnce();
-    expect(deleteEntry).toHaveBeenCalledWith(1);
+    expect(deleteEntry).toHaveBeenCalledWith(1, { deferSync: true });
     expect(wrapper.get('[data-testid="active-gallery-title"]').text()).toBe('game');
     expect(wrapper.find('[data-entry-id="1"]').exists()).toBe(false);
     expect(wrapper.find('[data-entry-id="2"]').exists()).toBe(true);

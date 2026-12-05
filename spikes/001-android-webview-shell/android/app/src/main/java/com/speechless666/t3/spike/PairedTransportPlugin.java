@@ -78,7 +78,12 @@ public class PairedTransportPlugin extends Plugin {
                 // not given a second round-trip of its own; a write confirms identity first.
                 if (!read) state.verify();
                 String body = call.getString("body");
-                PinnedLanTransport.Result response = state.transport.request(call.getString("path",""),method,call.getString("contentType"),body == null ? null : Base64.decode(body,Base64.NO_WRAP),state.token);
+                byte[] bytes = body == null ? null : Base64.decode(body,Base64.NO_WRAP);
+                // Reads try every remembered LAN address; a write confirms authority first
+                // (which also selects one address) and is never replayed on another.
+                PinnedLanTransport.Result response = read
+                    ? state.request(call.getString("path",""),method,call.getString("contentType"),bytes)
+                    : state.transport.request(call.getString("path",""),method,call.getString("contentType"),bytes,state.token);
                 JSObject result = new JSObject(); result.put("status",response.status); result.put("url","https://localhost" + response.path); result.put("contentType",response.contentType); result.put("body",Base64.encodeToString(response.bytes,Base64.NO_WRAP)); call.resolve(result);
             } catch (SecurityException | javax.net.ssl.SSLException e) { call.reject("Pairing authority rejected; offline work preserved", "PAIRING_REJECTED"); }
             catch (java.io.IOException e) { call.reject("Network unavailable; offline work preserved", "NETWORK_UNAVAILABLE"); }

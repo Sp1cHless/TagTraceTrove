@@ -32,7 +32,7 @@ it('cold-restarts through a lost committed receipt, verified delta and durable A
   failAck=true;await api.flushOfflineOutbox();expect(await store.list()).toHaveLength(2);
   failAck=false;await api.flushOfflineOutbox();expect(await store.list()).toEqual([]);
   expect(bodies[0]).toBe(bodies[1]);
-  expect(requests.some(url=>url.includes('/sync/delta'))).toBe(true);expect(requests.some(url=>url.includes('/sync/ack'))).toBe(true);
+  expect(requests.some(url=>url.includes('/sync/blocks'))).toBe(true);expect(requests.some(url=>url.includes('/sync/ack'))).toBe(true);
   expect(db.prepare('SELECT sync_version FROM gallery_order_scope').pluck().get()).toBe(4);
   expect((await online.listGalleries()).map((row:{type:string})=>row.type)).toEqual(['Hidden','Alpha','Zebra']);
  }finally{store.close();db.close();}

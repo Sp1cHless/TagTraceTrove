@@ -50,10 +50,19 @@ function feedIdentity(database: T3Database, input: SyncChangesQuery | SyncAckReq
   return metadata;
 }
 
+export function recordServedSyncCursor(database: T3Database, scope: Pick<SyncAckRequest, 'libraryId' | 'syncEpoch' | 'clientId'>, cursor: number): void {
+  database.prepare(`
+    INSERT INTO sync_feed_cursors (library_id, sync_epoch, client_id, served_seq)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(library_id, sync_epoch, client_id) DO UPDATE SET
+      served_seq = MAX(served_seq, excluded.served_seq)
+  `).run(scope.libraryId, scope.syncEpoch, scope.clientId, cursor);
+}
+
 /** Reading records the largest cursor actually served, in the same SQLite transaction. */
 export function readSyncChanges(database: T3Database, input: SyncChangesQuery) {
   return database.transaction(() => {
-    const identity = feedIdentity(database, input);
+    feedIdentity(database, input);
     const highWaterSeq = Number(database.prepare('SELECT COALESCE(MAX(seq), 0) FROM sync_changes').pluck().get());
     const cursor = database.prepare(`
       SELECT ack_seq AS ackSeq, served_seq AS servedSeq FROM sync_feed_cursors
@@ -74,12 +83,7 @@ export function readSyncChanges(database: T3Database, input: SyncChangesQuery) {
       resourceVersion: number; recordJson: string | null;
     }>;
     const nextSeq = rows.length ? rows[rows.length - 1]!.seq : input.afterSeq;
-    database.prepare(`
-      INSERT INTO sync_feed_cursors (library_id, sync_epoch, client_id, served_seq)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(library_id, sync_epoch, client_id) DO UPDATE SET
-        served_seq = MAX(served_seq, excluded.served_seq)
-    `).run(identity.library_id, identity.sync_epoch, input.clientId, nextSeq);
+    recordServedSyncCursor(database, input, nextSeq);
     return {
       changes: rows.map(({ recordJson, ...row }) => ({ ...row, record: recordJson === null ? null : JSON.parse(recordJson) as unknown })),
       nextSeq, highWaterSeq, ackSeq: cursor?.ackSeq ?? 0,
@@ -137,6 +141,7 @@ export function buildSyncCapabilities(database: T3Database, serverBuild: string)
     featureFlags: {
       readOnlySnapshot: true,
       completeSnapshotDelta: sqliteSchemaVersion >= 31,
+      snapshotBlocks: sqliteSchemaVersion >= 31,
       offlineMutations: true,
       offlineEntryUpdate: true,
       offlineEntryDelete: sqliteSchemaVersion >= 16,
@@ -382,18 +387,20 @@ export function buildSyncSnapshot(
   database: T3Database,
   options: { media?: 'none' | 'thumbnails' } = {},
 ): SyncSnapshot {
-  const tx = database.transaction((): SyncSnapshot => {
+  return buildSyncSnapshotWhenChanged(database, options)!;
+}
+
+export function buildSyncSnapshotWhenChanged(
+  database: T3Database,
+  options: { media?: 'none' | 'thumbnails' },
+  unchanged?: (payload: SyncSnapshotPayload, scope: { libraryId: string; syncEpoch: string; changeSeq: number; sqliteSchemaVersion: number }) => boolean,
+): SyncSnapshot | null {
+  const tx = database.transaction((): SyncSnapshot | null => {
     ensureSyncMetadata(database);
     const metadata = database.prepare(`
       SELECT library_id, sync_epoch, snapshot_seq, protocol_version
       FROM sync_metadata WHERE id = 1
     `).get() as SyncMetadataRow;
-    // IMMEDIATE transaction: the seq bump and the reads share one lock, so
-    // seq N always ships exactly the rows visible at bump time.
-    database.prepare(`
-      UPDATE sync_metadata SET snapshot_seq = snapshot_seq + 1 WHERE id = 1
-    `).run();
-    const snapshotSeq = metadata.snapshot_seq + 1;
     // Export stable empty partitions too: first offline author-self slot must not invent an identity.
     const types = database.prepare('SELECT type AS entryType FROM entries UNION SELECT gallery_anchor AS entryType FROM producers WHERE gallery_anchor IS NOT NULL').all() as Array<{ entryType: string }>;
     for (const { entryType } of types) for (const kind of ['entry', 'producer', 'author_self']) {
@@ -405,6 +412,15 @@ export function buildSyncSnapshot(
     `).pluck().get() as number;
 
     const payload = readPayload(database, options.media ?? 'none');
+    const scope = {
+      libraryId: metadata.library_id,
+      syncEpoch: metadata.sync_epoch,
+      changeSeq,
+      sqliteSchemaVersion: applyAllMigrations(database).currentVersion,
+    };
+    if (unchanged?.(payload, scope)) return null;
+    // The seq bump and payload reads still share one IMMEDIATE transaction.
+    database.prepare('UPDATE sync_metadata SET snapshot_seq = snapshot_seq + 1 WHERE id = 1').run();
     const counts = {
       entries: payload.entries.length,
       producers: payload.producers.length,
@@ -415,10 +431,10 @@ export function buildSyncSnapshot(
     const header = {
       libraryId: metadata.library_id,
       syncEpoch: metadata.sync_epoch,
-      snapshotSeq,
+      snapshotSeq: metadata.snapshot_seq + 1,
       changeSeq,
       generatedAt: new Date().toISOString(),
-      sqliteSchemaVersion: applyAllMigrations(database).currentVersion,
+      sqliteSchemaVersion: scope.sqliteSchemaVersion,
       snapshotFormatVersion: SNAPSHOT_FORMAT_VERSION,
       counts,
     };

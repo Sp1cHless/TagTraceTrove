@@ -258,12 +258,17 @@ async function startOwnedSecurePairingListener(options: SecurePairingOptions) {
     certificate,
     testOrigin: `https://127.0.0.1:${port}`,
     endpoint: `https://${advertisedHost}:${port}`,
-    issue() {
+    issue(address?: string) {
       if (options.currentLibraryId && options.currentLibraryId() !== state.libraryId) throw new Error('Library identity changed; restart and explicitly re-pair');
+      // The certificate is the identity (the phone pins its leaf), so a QR may name any
+      // private address this machine currently has. The certificate, its SAN and the
+      // stored authorizations are deliberately untouched: one pairing keeps working on
+      // every remembered address.
+      const endpointHost = address === undefined ? advertisedHost : privateHttpsHost(address);
       const code = secret(); const expiresAt = now() + 120_000;
       save({ ...state, offers: [...state.offers.filter(item => item.expiresAt > now()).slice(-9), { codeHash: hash(code), expiresAt }] });
       pairingDiagnostic('qr_issued', 'VALID_FOR_120_SECONDS');
-      return { version: 1, endpoint: `https://${advertisedHost}:${port}`, libraryId: state.libraryId, protocolMin: 1, protocolMax: 1, code, expiresAt, certificateSha256 };
+      return { version: 1, endpoint: `https://${endpointHost}:${port}`, libraryId: state.libraryId, protocolMin: 1, protocolMax: 1, code, expiresAt, certificateSha256 };
     },
     devices() { return state.sessions.map(({ deviceId, deviceName, createdAt, revoked }) => ({ deviceId, deviceName, createdAt, revoked })); },
     revoke(deviceId: string) { save({ ...state, sessions: state.sessions.map(item => item.deviceId === deviceId ? { ...item, revoked: true } : item) }); },

@@ -533,6 +533,8 @@ def kept_value(value: Any) -> Any:
     list, "disagreed" with the value a person had just accepted and was pruned as if
     the rule were the wrong half.
     """
+    if value is None:
+        return None
     if isinstance(value, (list, tuple)):
         return [str(member) for member in value]
     return str(value)
@@ -976,7 +978,7 @@ function render() {
     const answered = Object.prototype.hasOwnProperty.call(values, field.key);
     const shown = el('div', answered ? 'val' : 'hint');
     if (absent.has(field.key)) shown.textContent = T.absentValue;
-    if (answered && isMany(field.key)) {
+    else if (answered && isMany(field.key)) {
       // The members are listed under the row, one by one; the line says how many. A single
       // clicked block is the field's whole answer here, so it is one member on the list.
       const chosen = Array.isArray(values[field.key]) ? values[field.key] : [values[field.key]];
@@ -1031,13 +1033,20 @@ function render() {
         box.appendChild(why);
       }
     }
-    if (proposal && !answered) {
-      const accept = el('button', 'ok'); accept.textContent = T.accept;
+    if (proposal && !answered && !absent.has(field.key)) {
+      const empty = proposal.value == null || proposal.value === ''
+        || (Array.isArray(proposal.value) && proposal.value.length === 0);
+      const accept = el('button', 'ok'); accept.textContent = empty ? T.absentButton : T.accept;
       accept.onclick = (event) => { event.stopPropagation();
-        absent.delete(field.key);
         // The tool proposed a value *and* the rule that read it, so accepting needs
         // nothing else — no candidate has to exist for it.
-        values[field.key] = proposal.value;
+        if (empty) {
+          absent.add(field.key);
+          delete values[field.key]; delete picked[field.key];
+        } else {
+          absent.delete(field.key);
+          values[field.key] = proposal.value;
+        }
         render(); };
       const reject = el('button', 'bad'); reject.textContent = T.reject;
       reject.onclick = (event) => { event.stopPropagation();
@@ -1173,6 +1182,7 @@ function render() {
         document.getElementById('status').textContent = T.wrongShape; return;
       }
       const field = selectedField;
+      absent.delete(field);
       if (c.kind === 'collection' || c.kind === 'images') {
         // A group is the whole answer in either mode: that is what a group means.
         values[field] = valueOf(c, isMany(field));

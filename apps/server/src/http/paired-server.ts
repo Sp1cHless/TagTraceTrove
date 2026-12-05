@@ -7,6 +7,7 @@ import type { T3Database } from '../database/connection.js';
 import { getSyncIdentity } from '../sync/sync-service.js';
 import { createApiApp } from './app.js';
 import { startSecurePairingListener, recoverSecurePairing } from './secure-pairing.js';
+import { localPrivateAddresses, type LocalPrivateAddress } from './local-addresses.js';
 
 export interface PairedApiServersOptions {
   database: T3Database;
@@ -18,6 +19,8 @@ export interface PairedApiServersOptions {
   securePort?: number;
   desktopPort?: number;
   staticRoot?: string;
+  /** Test seam: the private IPv4 addresses the desktop can advertise. */
+  localAddresses?: () => LocalPrivateAddress[];
 }
 
 /** Injected database/assets only. Desktop always loopback; LAN has no unprotected HTTP listener. */
@@ -43,6 +46,7 @@ export async function startPairedApiServers(options: PairedApiServersOptions) {
     recoveryIssue = message;
   }
   const csrf = randomBytes(32).toString('base64url');
+  const desktopAddresses = options.localAddresses ?? localPrivateAddresses;
   let origin = '';
   const forbidden = () => Response.json({ error: { code: 'FORBIDDEN', message: 'Use the local desktop Settings' } }, { status: 403 });
   try {
@@ -53,7 +57,7 @@ export async function startPairedApiServers(options: PairedApiServersOptions) {
       const originHeader = request.headers.get('origin');
       const localRead = !originHeader && request.method === 'GET' && request.headers.get('sec-fetch-site') === 'same-origin' && request.headers.get('x-t3-desktop') === '1';
       if (url.origin !== origin || !(originHeader === origin || localRead)) return forbidden();
-      if (request.method === 'GET' && url.pathname === '/api/pairing/status') return Response.json({ enabled: true, csrf, devices: secure?.devices() ?? [], recovery: recoveryIssue ? { libraryId: secureOptions.libraryId, message: recoveryIssue } : null }, { headers: { 'cache-control': 'no-store' } });
+      if (request.method === 'GET' && url.pathname === '/api/pairing/status') return Response.json({ enabled: true, csrf, devices: secure?.devices() ?? [], recovery: recoveryIssue ? { libraryId: secureOptions.libraryId, message: recoveryIssue } : null, addresses: desktopAddresses(), advertisedAddress: options.advertisedHost }, { headers: { 'cache-control': 'no-store' } });
       if (request.method !== 'POST' || request.headers.get('x-t3-csrf') !== csrf) return forbidden();
       if (url.pathname === '/api/pairing/recover') {
         if (secure) return forbidden(); // Never reset a running owner.
@@ -69,7 +73,21 @@ export async function startPairedApiServers(options: PairedApiServersOptions) {
       }
       if (!secure) return Response.json({ error: { message: 'Explicit desktop recovery required' } }, { status: 409 });
       if (url.pathname === '/api/pairing/offer') {
-        const payload = secure.issue();
+        // An offer may name one of this machine's current private addresses so the QR is
+        // reachable from the phone's Wi-Fi (the launcher's single auto-picked address can
+        // be a virtual adapter). The certificate and authorizations are not touched.
+        let address: string | undefined;
+        const raw = await request.text();
+        if (raw.length > 0) {
+          let body: unknown;
+          try { body = JSON.parse(raw) as unknown; } catch { return forbidden(); }
+          if (body === null || typeof body !== 'object' || Array.isArray(body)) return forbidden();
+          const keys = Object.keys(body);
+          if (keys.length !== 1 || keys[0] !== 'address' || typeof (body as { address?: unknown }).address !== 'string') return forbidden();
+          address = (body as { address: string }).address;
+          if (!desktopAddresses().some(item => item.address === address)) return forbidden();
+        }
+        const payload = secure.issue(address);
         return Response.json({ payload, svg: await QRCode.toString(JSON.stringify(payload), { type: 'svg', errorCorrectionLevel: 'M' }) }, { headers: { 'cache-control': 'no-store' } });
       }
       if (url.pathname === '/api/pairing/revoke') {

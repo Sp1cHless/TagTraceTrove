@@ -107,7 +107,11 @@ are strict as well: see `import-and-source.md` §5.
 Native pairing claims can include controlled `error.pairingReason` values (`CLAIM_INVALID_REQUEST`,
 `CLAIM_LIBRARY_MISMATCH`, `CLAIM_CODE_UNAVAILABLE`) in a 401 response; 500 identifies authorization-storage failure.
 `X-T3-Pairing-Attempt` correlates native claim/verification and fixed-field desktop diagnostics, and grants no authority.
-The QR/claim success format, bearer authorization, TLS pinning and library-identity checks are unchanged.
+The loopback-only desktop pairing administration exposes the current addresses:
+`GET /api/pairing/status` includes `addresses` (`{address, interface, virtual}`) and `advertisedAddress`, and
+`POST /api/pairing/offer` accepts an optional `{address}` that must be one of those addresses. It changes only the QR
+endpoint; the certificate, stored authorization and claim format are untouched. The QR/claim success format, bearer
+authorization, TLS pinning and library-identity checks are unchanged.
 
 ```json
 {
@@ -333,9 +337,19 @@ only by hideable Galleries are omitted and shared-tag counts include only visibl
 ```text
 GET  /api/sync/capabilities
 GET  /api/sync/snapshot?media=none|thumbnails
+POST /api/sync/blocks
+POST /api/sync/delta
+GET  /api/sync/changes
+POST /api/sync/ack
 POST /api/sync/replay
 PUT  /api/sync/media/:uploadId
 ```
+
+When `featureFlags.snapshotBlocks` is enabled, a `/api/sync/blocks` `start` request carries the library ID,
+epoch, client ID, media mode, and known block hashes. It can include the installed payload hash,
+schema version, and change cursor for an `unchanged` response. A `page` response supplies a token, offset,
+chunk and completion flag. A `continue` request repeats the scope and sends the token and next offset.
+The shared request and response schemas are in `packages/shared/src/schemas/snapshot-blocks.ts`.
 
 Full contract (capability flags, snapshot format, replay operation kinds, idempotency, media rules) is in `offline-sync.md`.
 

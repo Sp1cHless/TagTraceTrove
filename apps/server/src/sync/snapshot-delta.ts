@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SyncSnapshot, SyncDeltaRequest, SyncDeltaPage } from '@t3/shared';
 import { syncDeltaRequestSchema } from '@t3/shared';
 import type { T3Database } from '../database/connection.js';
-import { buildSyncSnapshot, getSyncIdentity, SyncFeedConflict } from './sync-service.js';
+import { buildSyncSnapshot, getSyncIdentity, recordServedSyncCursor, SyncFeedConflict } from './sync-service.js';
 
 const MAX_BYTES = 48 * 1024 * 1024;
 const MAX_ITEMS = 16;
@@ -70,9 +70,7 @@ export function readSnapshotDelta(db:T3Database,raw:SyncDeltaRequest):SyncDeltaP
   session.served=Math.max(session.served,next);
   if (done) {
     // Only a fully served immutable target grants existing ack permission.
-    db.prepare(`INSERT INTO sync_feed_cursors(library_id,sync_epoch,client_id,served_seq)
-      VALUES(?,?,?,?) ON CONFLICT(library_id,sync_epoch,client_id) DO UPDATE SET served_seq=MAX(served_seq,excluded.served_seq)`)
-      .run(input.libraryId,input.syncEpoch,input.clientId,session.page.target.changeSeq!);
+    recordServedSyncCursor(db, input, session.page.target.changeSeq!);
   }
   return {...session.page,offset,chunk,done};
 }

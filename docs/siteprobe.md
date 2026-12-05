@@ -543,6 +543,8 @@ single rule at Example 1.
 each field ✓ correct / ✗ incorrect (re-open candidates only for wrong items). Record
 hit/miss, value agreement, type agreement, collection cardinality, source stability. Reselecting a field replaces its
 earlier answer. Superset agreement applies only to fields explicitly answered in Several mode, not legacy scalar picks.
+Confirming an empty proposal marks the field absent on that sample. Earlier samples that supplied a value still
+inform the rule.
 
 **Example 3 — Blind Validation.** The third page is fully extracted by the generated rules with
 no re-picking; the user only does final acceptance. Only then generate the formal adapter. A
@@ -664,8 +666,8 @@ value/path/selector, and expanding sources.
   dependency.
 - **Crawl4AI** — optional schema-generation reference only; its "generate once, then run
   deterministically" validates the SiteProbe principle, but it is not a second runtime.
-- **Playwright** — the one external dependency adopted (for the **Builder** only; the runtime does
-  not depend on it). Apache-2.0.
+- **Playwright** — used for Builder discovery and for runtime rules or adapters that request browser acquisition.
+  Plain HTTP paths can run independently of the browser. Apache-2.0.
 
 The positive conclusion of the library PoCs: the rule that needs learning is very short and is
 fully expressible in the existing vocabulary, e.g.
@@ -725,8 +727,10 @@ items" a locatable failure at the install/run point:
   ends as "success".
 - `integration.py`'s `result`/`review`/`error` events carry `findings` (`error.code` keeps its
   enum); a new `probe` command / `event:"probe"` document exists.
-- `src/builder/roundtrip.py` gets `probe_draft` (install the draft into a temp home, then probe)
-  and `format_probe_report`.
+- `src/builder/roundtrip.py` merges the draft with the site's existing local rules for `probe_draft`.
+  It installs the merged rules in a temporary home, resolves any relative profile path against the original
+  adapter directory, and checks that the sample resolves to the expected target before running the probe.
+  `format_probe_report` formats the findings. The probe leaves the installed rules in place.
 - `build_adapter.py`, `build_listing.py`, `verify_adapter.py` call the probe before install;
   `--no-probe` skips it, `--force` overrides a blocking finding.
 - Initial error codes: `TARGET_NOT_MATCHED`, `TARGET_ID_AMBIGUOUS`, `ACQUISITION_EMPTY`,
@@ -864,6 +868,9 @@ the block that contains the cards. Related hard cases the Builder hit and fixed 
 - The work target pattern prefers the path segment the site's own requests repeat (added optional
   `prefer`), because e.g. iwara's address has two varying segments (key + slug) and the last is the
   slug (a 404), while the repeated segment is the key.
+- For samples with different prefix depths, the work pattern can align the common suffix and capture
+  the identity at the end of the path. Trailing slash, query, and fragment remain valid. This prevents
+  a longer listing path from matching only the work-pattern prefix.
 
 ### 6.5 Page-declared identity and attribute aliases
 
@@ -1487,9 +1494,13 @@ Key points:
   tab; the page exports `selection_<ref>.json` with `source_site` / `selected_source_ids` /
   `whitelisted_source_ids` / `excluded_source_ids` / `selected_items` plus `target_kind` /
   `target_ref`.
+- The generic exporter uses `selected_items` directly when each chosen ID has a unique saved detail URL.
+  It keeps selection order, restores the source cover URL for the work reader, and fetches only those works.
+  Older or incomplete selections can resolve their IDs by listing again. An adapter's own selection exporter
+  takes precedence when it supplies one.
 
-`run --site X --kind K <input>`: `--site` without `--kind` still parses the whole string as before
-(existing bats unaffected). Also: the selection export must not print Chinese prose to stdout
+An explicit `--kind` limits resolution to that target, with or without `--site`. Omitting `--kind`
+uses automatic matching. The selection export reserves stdout for its JSON-lines contract
 (one line `作品文档：x/y` broke the JSON-lines contract and produced a fake `INTERNAL`).
 
 Also implemented tool-side (b-advanced P1): an adapter entry in `sites` gains a boolean
@@ -1572,7 +1583,7 @@ Constraints and rules:
          manual filter:    run --review → review.html + cards.json + review_media/
 [UI]    progress (JSON-lines phases/counts) + cancel
 [user]  manual filter: open the review page → pick → export selection
-[T³]    take selection (watched directory) → second child: selection → download only selected → export
+[T³]    receive selection → second child: selection → download selected works → export
 [T³]    POST /api/imports/site-probe/preview-path (server-side local path, no upload)
 [UI]    preview (the existing commit preview UI, unchanged)
 [T³]    POST /api/imports/commit (batch with origin → migration 021 cursor advances here)
@@ -1681,10 +1692,10 @@ disk, so the installed `site.json` is the only copy of those rules.
 - Python packaging: `pyproject.toml` requires Python `>=3.11`; base dependency is
   `opencc-python-reimplemented`; extras are `browser = playwright/httpx/curl_cffi`,
   `media = pillow`, `dev = pytest`.
-- The launcher `T3.exe` currently only locates Node/pnpm/local `tsx` and starts the server; it
-  provides no Python, virtualenv, Playwright browser or adapter-dependency installer. So the
-  SiteProbe runtime's bundled interpreter/venv/bootstrap and health check must enter the formal
-  release design.
+- In a source checkout, run `uv sync --extra browser --extra media` from `siteprobe/` to prepare the local
+  environment. Add `--extra dev` for pytest. The Windows release carries a portable Python runtime with
+  the prepared packages and matching Playwright Chromium and Firefox binaries. The launcher supplies their
+  locations to the server, which starts SiteProbe with the selected interpreter. See [Build and release chain](development.md#8-build--release-chain-offlineandroid).
 - Where each concern lives: `sources.json` (source registry) is not yet read; `adapter.json` is
   written but not read; `development` adapters are mounted by an explicit dev path; `cache`,
   `sessions`, `export`, cookies and browser profiles always stay under the data root.

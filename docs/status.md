@@ -53,12 +53,15 @@ The delivered desktop/server surface includes:
 - Shared server + web packages: `apps/server`, `apps/web`, `packages/shared`, plus the `siteprobe` Python tool and the
   C# tray launcher `T3.exe`.
 - Offline library / sync / replay: read-only snapshot, capability-gated offline mutations, an outbox with causal
-  ordering, idempotent replay, media replay, and the desktop System page. Full detail is in
-  `offline-sync.md`.
+  ordering, idempotent replay, media replay, and the desktop System page. Compatible clients update a verified
+  local copy with snapshot blocks. See [Offline sync](offline-sync.md#snapshot-block-transfer).
+- Work cards share cover previews across Gallery, Home, Author, and other work lists. Desktop vertical grids have a
+  column preference. The phone grid uses two columns and retains the row setting. The shared wallpaper and mobile
+  Home behavior are described in [UI design](ui-design.md#25-custom-background) and [Mobile](mobile.md).
 
-### Current source behavior (2026-10-16)
+### Source behavior recorded on 2026-10-16
 
-The frozen published baseline is **1.0.14**; the source behavior below is separate from that package:
+The frozen package at that check was **1.0.14**. The following records the source changes at the time:
 
 - Galleries support a persisted vertical/horizontal card preference. Horizontal cards show cover left/title right,
   two columns at most, with twice the configured rows. Migration 044 adds only this display preference; its column

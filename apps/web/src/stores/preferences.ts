@@ -169,6 +169,28 @@ watch(rowsPerPage, (value) => {
   }
 });
 
+const CARD_COLUMNS_KEY = 't3.card-columns';
+export const cardColumnOptions: readonly number[] = [2, 3, 4, 5, 6];
+
+function restoreCardColumns(): number {
+  try {
+    const stored = Number(window.localStorage.getItem(CARD_COLUMNS_KEY));
+    return cardColumnOptions.includes(stored) ? stored : 6;
+  } catch {
+    return 6;
+  }
+}
+
+export const cardColumns = ref(restoreCardColumns());
+
+watch(cardColumns, (value) => {
+  try {
+    window.localStorage.setItem(CARD_COLUMNS_KEY, String(value));
+  } catch {
+    // Storage unavailable — the preference just won't survive a reload.
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Accent color. The unified theming interface: every component reads the
 // --accent / --accent-hover variables from theme.css, and the whole app

@@ -150,8 +150,8 @@ same page, scroll position, filter and sort. A newly opened page always starts a
 <p>Home is a "keep going" entry point, not a stats dashboard.</p>
 <ul>
   <li><b>Hero</b>: a greeting plus an <b>Add a new entry</b> button that goes straight to the creation page.</li>
-  <li><b>Ambient summary</b>: rotates through "now holding N entries", "you have M galleries", "recently viewed …". It's
-      atmosphere, not a precise stat card.</li>
+  <li><b>Desktop summary</b>: rotates through the number of entries, the number of galleries, and the most recently viewed
+      work. On a phone, the welcome area leads directly to recently viewed works and galleries.</li>
   <li><b>Recently viewed</b>: works whose source URL you opened most recently; a card opens the Entry detail.</li>
   <li><b>Recent galleries</b>: a few doors back into the collection.</li>
   <li><b>Empty state</b>: when the library has nothing yet, it offers "add the first entry".</li>
@@ -163,8 +163,10 @@ same page, scroll position, filter and sort. A newly opened page always starts a
 
 <h3>Browsing</h3>
 <p>Each Gallery corresponds to one <b>Entry type</b> (e.g. <code>comic</code>, <code>game</code>). Create a work with a brand-new
-type and that Gallery appears automatically. Works show as depth-stacked cover cards, several rows per page; the row count is
-adjustable in Settings.</p>
+type and that Gallery appears automatically. Works show as stacked cover cards. Settings controls the number of rows per page.
+The desktop vertical grid offers two to six columns, and the phone grid uses two.</p>
+<p>Hover or hold a cover for 0.5 seconds to preview it. Multiple covers rotate every 2 seconds while the gesture continues
+and return to the original order when it ends. A single cover shakes once. Tap a card to open the work on a phone.</p>
 
 <h3>Sorting</h3>
 <p>The <b>Sort</b> control next to the Gallery title offers <b>Newest first</b>, <b>Oldest first</b>, <b>Title (A–Z)</b>,
@@ -195,7 +197,7 @@ borrow). <b>Rating filters</b> still look at the work's own value only.</p>
 Changing the filter or sort returns to page 1.</p>
 
 <h3>Horizontal cards and image-less covers</h3>
-<p>The <b>card layout button</b> beside the Gallery heading switches between the vertical grid and horizontal cards. Horizontal cards show a cover on the left and a title on the right, at most two per row (one on narrow screens), with twice the configured rows per page. The choice is saved per Gallery; changing it requires a connection to the desktop, and offline copies do not store it.</p>
+<p>The <b>card layout button</b> beside the Gallery heading switches between the vertical grid and horizontal cards. Horizontal cards show the cover on the left and the title on the right, with two per row on phones and up to two on desktop. This layout uses twice the configured rows per page. The choice is saved per Gallery; changing it requires a connection to the desktop, and offline copies do not store it.</p>
 <p>In online lists, a work without a cover or preview shows its first readable Content, then its tags, then its title's first letter. Source URLs are skipped and long text is shortened to fit. Saved offline copies retain the original placeholder style.</p>
 
 <!-- ============================================================ -->
@@ -353,8 +355,11 @@ queue and lands automatically when you're back online. See §13.</div>
   <li><b>Show NSFW galleries and authors</b>: the global visibility switch. Off hides NSFW Galleries, NSFW Authors, NSFW
       members/covers/counts inside Collections, and NSFW content from Random.</li>
   <li><b>Language</b>: English / 简体中文.</li>
-  <li><b>Rows per page</b>: the Gallery grid's rows per page (doubled on phones).</li>
+  <li><b>Rows per page</b>: controls the Gallery grid's rows per page. Narrow screens and horizontal layouts use twice this value.</li>
+  <li><b>Columns</b>: choose two to six columns for the desktop vertical grid. The default is six. Phones use two.</li>
   <li><b>Accent color</b>: blue / teal / violet / rose / amber / green — six presets.</li>
+  <li><b>Custom background</b>: choose, replace, or remove wallpaper and adjust the panel fill with the transparency slider.
+      Each device keeps its own wallpaper and transparency. Settings, collection menus, and the phone drawer show the wallpaper while covering the page underneath.</li>
   <li><b>Connect to APP</b>: the phone-pairing block (§14).</li>
   <li><b>Advanced function</b>: opens the Advanced page (§12).</li>
 </ul>
@@ -538,10 +543,11 @@ no manual export/restore control in the UI.</p>
 
 <h3>Pairing (once)</h3>
 <ol>
-  <li>On the <b>desktop</b>, open <b>Settings → Connect to APP</b> and click <b>Create pairing QR</b>.</li>
+  <li>On the <b>desktop</b>, open <b>Settings → Connect to APP</b>, confirm the <b>Advertised address</b> is the address on the phone’s Wi-Fi network (physical adapters come first), then click <b>Create pairing QR</b>.</li>
   <li>The QR is valid for <b>2 minutes</b> — scan it right away; a copy/paste fallback is also available (not a camera scan).</li>
   <li>The connection is encrypted and certificate-pinned. Certificate or authorization failures <b>never</b> clear queued work.</li>
 </ol>
+<p>The phone remembers every address it has paired through. Entering a new Wi-Fi network needs one QR scan; returning to an address already paired needs none. If the router gives the desktop a different address on the same network, that counts as a new address.</p>
 <p>The panel also lists <b>Authorized devices</b> (revoke a device or remove a record) and has a collapsed <b>manual encrypted
 connection recovery</b> section for a crash-left dead lock; it asks you to verify the real PID — never a guess.</p>
 <p>The current app's pairing failures identify stages such as QR expiry, connection or certificate validation, authorization, and storage, and show a diagnostic ID. Copy the local report before following the specific instructions; the desktop log can be correlated with the same ID. Reports omit QR contents, authorization tokens, and pairing keys.</p>

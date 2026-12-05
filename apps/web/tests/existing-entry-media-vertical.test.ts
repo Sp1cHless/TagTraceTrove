@@ -59,6 +59,7 @@ async function harness(withNative = false, nativeNeverAttempted = false, memory 
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const address=server.address() as {port:number};
  const online=createGalleryApi(createApiClient({baseUrl:`http://127.0.0.1:${address.port}/api/`}),`http://127.0.0.1:${address.port}/`);
+ delete online.fetchSnapshotBlocks; // Exercise the splice response fault injected above.
  const databaseName=`existing-media-${crypto.randomUUID()}`;
  const openStore=()=>memory ? {...createMemoryOfflineStore(),close(){}} : createIndexedDbOfflineStore({indexedDB,databaseName});
  let store=openStore();

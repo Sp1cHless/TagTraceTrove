@@ -93,7 +93,7 @@ it.each(['lost response','HTTP rejection'] as const)('cold IndexedDB reconnect r
       const receipt=JSON.parse(db.prepare('SELECT result_json FROM sync_operation_receipts WHERE op_id = ?').pluck().get(operation.opId) as string) as {opId:string;status:string;entityId:number};
       expect(receipt).toMatchObject({opId:operation.opId,status:'applied',entityId:owner.id});
     }
-    expect(calls.some(row=>row.url.includes('/sync/delta'))).toBe(true);
+    expect(calls.some(row=>row.url.includes('/sync/blocks'))).toBe(true);
     expect(calls.some(row=>row.url.includes('/sync/snapshot'))).toBe(false);
     cleanupRecovery?.();cleanupRecovery=undefined;store.close();store=idb.createIndexedDbOfflineStore({indexedDB,databaseName});
     api=facade.createOfflineAwareGalleryApi(online,store,{state});rejectAck=false;
@@ -130,7 +130,7 @@ it('pulls, replays a real queued create, and installs the covering delta through
     const original=await store.list(); requests.length=0;
     await api.flushOfflineOutbox();
     expect(await store.list()).toEqual([]);
-    expect(requests.some(url=>url.includes('/sync/delta'))).toBe(true);
+    expect(requests.some(url=>url.includes('/sync/blocks'))).toBe(true);
     expect(requests.some(url=>url.includes('/sync/snapshot'))).toBe(false);
     expect(requests.some(url=>url.includes('/sync/ack'))).toBe(true);
     expect((await snapshots.readActiveSnapshot(store))?.snapshot.payload).toEqual(buildSyncSnapshot(db,{media:'thumbnails'}).payload);
@@ -157,7 +157,7 @@ it('updates and deletes Entries through the actual delta transport and durable m
     requests.length = 0;
     db.prepare('UPDATE entries SET title = ? WHERE id = ?').run('After', entry.id);
     expect((await downloadOfflineSnapshot({ api, store })).ok).toBe(true);
-    expect(requests.some(url => url.includes('/sync/delta'))).toBe(true);
+    expect(requests.some(url => url.includes('/sync/blocks'))).toBe(true);
     expect(requests.some(url => url.includes('/sync/snapshot'))).toBe(false);
     expect((await readActiveSnapshot(store))?.snapshot.payload).toEqual(buildSyncSnapshot(db, {media:'thumbnails'}).payload);
     db.prepare('DELETE FROM entries WHERE id = ?').run(entry.id);

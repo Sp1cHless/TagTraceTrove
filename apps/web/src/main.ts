@@ -94,17 +94,25 @@ const synchronizeAutomatically = createAutomaticOfflineSync({ api, store: offlin
 watch(() => offlineState.mode, (next, previous) => {
   if (previous === 'offline' && next === 'online') void synchronizeAutomatically(true);
 });
+let onlineWriteRefresh: ReturnType<typeof setTimeout> | undefined;
+watch(() => offlineState.offlineRefreshRequest, () => {
+  clearTimeout(onlineWriteRefresh);
+  onlineWriteRefresh = setTimeout(() => {
+    if (offlineState.mode === 'online' && !document.hidden) void synchronizeAutomatically(false);
+  }, 250);
+});
 // Persistence is best-effort. Lack of a grant is reported, never an editing gate.
 void navigator.storage?.persist?.().catch(() => undefined);
 void startupReady.then(() => {
   stopConnectionRecovery = startConnectionRecovery({
-    probe: async () => {
-      await api.getSyncCapabilities({ replay: false });
+    probe: async (onResponse) => {
+      await api.getSyncCapabilities({ replay: false, onResponse });
     },
     isOffline: () => offlineState.mode === 'offline',
     isVisible: () => !document.hidden,
     onlineIntervalMs: 4_000,
     probeTimeoutMs: 2_500,
+    reportProbeTimeout: () => (offlineState.pendingCount ?? 0) === 0 && !offlineState.automaticSyncPhase,
     onProbeSuccess(wasOffline) {
       void synchronizeAutomatically(wasOffline);
     },

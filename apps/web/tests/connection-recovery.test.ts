@@ -138,6 +138,32 @@ describe('connection recovery', () => {
     stop();
   });
 
+  it.each(['response received', 'busy foreground sync'])('does not mistake %s for a failed connection', async (scenario) => {
+    vi.useFakeTimers();
+    let rejectProbe!: (cause: unknown) => void;
+    const onProbeFailure = vi.fn();
+    const stop = startConnectionRecovery({
+      probe(onResponse) {
+        if (scenario === 'response received') onResponse();
+        return new Promise((_resolve, reject) => { rejectProbe = reject; });
+      },
+      onProbeFailure,
+      probeTimeoutMs: 2_000,
+      reportProbeTimeout: () => scenario !== 'busy foreground sync',
+      isOffline: () => false,
+      isVisible: () => true,
+      windowTarget: window,
+      documentTarget: document,
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(onProbeFailure).not.toHaveBeenCalled();
+    const failure = new TypeError('Request failed');
+    rejectProbe(failure);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onProbeFailure).toHaveBeenCalledWith(failure);
+    stop();
+  });
+
   it('reports a successful offline probe for a foreground retry but not a failed or stopped probe', async () => {
     const state = { offline: true };
     const onProbeSuccess = vi.fn();

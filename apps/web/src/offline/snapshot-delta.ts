@@ -1,19 +1,33 @@
 import { syncAckRequestSchema, syncDeltaPageSchema, syncSnapshotSchema, type SyncSnapshot, type SyncCapabilities, type SyncDeltaRequest, type SyncDeltaPage, type SyncAckRequest } from '@t3/shared';
+import type { SnapshotBlockRequest, SnapshotBlockResponse } from '@t3/shared';
+import { fetchBlockSnapshotCandidate } from './snapshot-blocks.js';
 import { PENDING_SNAPSHOT_ACK_KEY, verifyChecksum, readActiveSnapshot, type ActiveSnapshot, type SnapshotStore } from './snapshot-store.js';
 
 export interface SnapshotDeltaApi {
   fetchSyncSnapshot(options?: { media: 'none' | 'thumbnails' }): Promise<SyncSnapshot>;
   fetchSnapshotDelta?(request:SyncDeltaRequest):Promise<SyncDeltaPage>;
+  fetchSnapshotBlocks?(request: SnapshotBlockRequest): Promise<SnapshotBlockResponse>;
   ackSnapshotDelta?(request:SyncAckRequest):Promise<{ackSeq:number}>;
 }
-export interface SnapshotCandidate { snapshot:SyncSnapshot; acknowledgement?:SyncAckRequest }
+export interface SnapshotCandidate { snapshot:SyncSnapshot; acknowledgement?:SyncAckRequest; unchanged?: true }
 /** A missing/expired server-owned baseline is a verified FULL fetch, not a delta. */
 export async function fetchSnapshotCandidate(api:SnapshotDeltaApi,base:ActiveSnapshot|null,
-  capabilities:SyncCapabilities,clientId:string,media: 'none' | 'thumbnails' = 'thumbnails'):Promise<SnapshotCandidate> {
-  if (!base || !api.fetchSnapshotDelta || !api.ackSnapshotDelta || capabilities.featureFlags.completeSnapshotDelta!==true
+  capabilities:SyncCapabilities,clientId:string,media: 'none' | 'thumbnails' = 'thumbnails', allowUnchanged = false):Promise<SnapshotCandidate> {
+  if (!base || !api.ackSnapshotDelta
     || base.snapshot.header.libraryId!==capabilities.libraryId || base.snapshot.header.syncEpoch!==capabilities.syncEpoch
     || capabilities.syncProtocolVersion!==1 || base.snapshot.header.changeSeq===undefined
     || !(await verifyChecksum(base.snapshot,base.snapshot.header.checksum))) return {snapshot:await api.fetchSyncSnapshot({media})};
+  if (capabilities.featureFlags.snapshotBlocks === true && api.fetchSnapshotBlocks) {
+    try {
+      const result = await fetchBlockSnapshotCandidate(request => api.fetchSnapshotBlocks!(request), base.snapshot, capabilities, clientId, media, allowUnchanged);
+      if (result) return result;
+    } catch (cause) {
+      if (!(cause instanceof Error && 'status' in cause
+        && (cause.status === 404 || cause.status === 501
+          || (cause.status === 409 && cause.message === 'Snapshot blocks exceed transfer limit')))) throw cause;
+    }
+  }
+  if (!api.fetchSnapshotDelta || capabilities.featureFlags.completeSnapshotDelta !== true) return { snapshot: await api.fetchSyncSnapshot({ media }) };
   // The persisted user choice controls manifests; originals remain explicit preload work.
   const request:SyncDeltaRequest={libraryId:capabilities.libraryId,syncEpoch:capabilities.syncEpoch,
     protocolVersion:1,clientId,media,baseChecksum:base.snapshot.header.checksum,baseChangeSeq:base.snapshot.header.changeSeq};

@@ -63,10 +63,18 @@ public final class BackgroundTransferWorker extends Worker {
    catch(Exception unavailable){return Result.retry();}
  }
  private boolean currentAuthority(PairingState expected) {
-   try { PairingState latest=new PairingVault(getApplicationContext()).load();return latest!=null
+   try { return sameAuthority(new PairingVault(getApplicationContext()).load(), expected); }
+   catch(Exception invalid){return false;}
+ }
+ /**
+  * The address set is connectivity, not authority: a QR that only adds a Wi-Fi address
+  * keeps the same library/device/token/pin and must not stop a running job. A re-pair
+  * rotates the token and a replaced certificate changes the pin, and both stop it.
+  */
+ static boolean sameAuthority(PairingState latest,PairingState expected) {
+   return latest!=null && expected!=null
      && latest.libraryId.equals(expected.libraryId) && latest.deviceId.equals(expected.deviceId)
-     && latest.token.equals(expected.token) && latest.transport.endpoint.equals(expected.transport.endpoint) && latest.transport.pin.equals(expected.transport.pin);
-   } catch(Exception invalid){return false;}
+     && latest.token.equals(expected.token) && latest.pin.equals(expected.pin);
  }
  interface Stop {boolean stopped();}
  static JSONObject json(PinnedLanTransport.Result response) throws Exception {
@@ -74,7 +82,9 @@ public final class BackgroundTransferWorker extends Worker {
    return new JSONObject(new String(response.bytes,StandardCharsets.UTF_8));
  }
  static void scope(PairingState state,JSONObject op,JSONArray flags) throws Exception {
-   JSONObject caps=json(state.transport.request("/api/sync/capabilities","GET",null,null,state.token));
+   // A read: tries every remembered address and makes the chosen one the preferred
+   // endpoint for this job's writes below.
+   JSONObject caps=json(state.request("/api/sync/capabilities","GET",null,null));
    if(!state.libraryId.equals(op.getString("libraryId")) || !state.libraryId.equals(caps.getString("libraryId")) || !op.getString("syncEpoch").equals(caps.getString("syncEpoch")))throw new SecurityException("Library/epoch changed; canonical work retained");
    JSONObject features=caps.getJSONObject("featureFlags");
    // A sealed partition origin denotes a new type; legacy absent originals remain unchanged.

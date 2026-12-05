@@ -10,7 +10,7 @@ import { createOfflineAwareGalleryApi } from '../src/offline/offline-api.js';
 import { createGalleryApi } from '../src/api/gallery.js';
 import { createApiClient } from '../src/api/client.js';
 import { readActiveSnapshot } from '../src/offline/snapshot-store.js';
-import type { SyncDeltaRequest } from '@t3/shared';
+import type { SnapshotBlockRequest } from '@t3/shared';
 
 // A disposable in-memory SQL server in Node avoids Vite's browser rewrite
 // of migration file URLs while exercising real HTTP from mounted Settings.
@@ -58,6 +58,7 @@ it.each(['advertised', 'legacy-omitted', 'legacy-false'] as const)('mounted real
     // Only the explicit older-server fixtures change the wire advertisement.
     if (mode !== 'advertised' && url.includes('/sync/capabilities')) {
       const value = await response.json();
+      delete value.featureFlags.snapshotBlocks;
       if (mode === 'legacy-omitted') delete value.featureFlags.completeSnapshotDelta;
       else value.featureFlags.completeSnapshotDelta = false;
       return Response.json(value);
@@ -83,14 +84,13 @@ it.each(['advertised', 'legacy-omitted', 'legacy-false'] as const)('mounted real
     const active = (await readActiveSnapshot(store))!;
     expect(active.snapshot.payload.entries[0]?.title).toBe('After');
     expect(active.generationId).toBeGreaterThan(base.generationId);
-    expect(calls.filter(row => row.url.includes('/sync/delta'))).toHaveLength(mode === 'advertised' ? 1 : 0);
+    expect(calls.filter(row => row.url.includes('/sync/blocks'))).toHaveLength(mode === 'advertised' ? 1 : 0);
     expect(calls.filter(row => row.url.includes('/sync/snapshot'))).toHaveLength(mode === 'advertised' ? 0 : 1);
     const acks = calls.filter(row => row.url.includes('/sync/ack'));
     expect(acks).toHaveLength(mode === 'advertised' ? 1 : 0);
     if (mode === 'advertised') {
-      const request = calls.find(row => row.url.includes('/sync/delta'))!.body as SyncDeltaRequest;
-      expect(request.baseChecksum).toBe(base.snapshot.header.checksum);
-      expect(request.baseChangeSeq).toBe(base.snapshot.header.changeSeq);
+      const request = calls.find(row => row.url.includes('/sync/blocks'))!.body as SnapshotBlockRequest;
+      expect(request).toMatchObject({ kind: 'start', media: 'none', unchanged: { changeSeq: base.snapshot.header.changeSeq } });
       expect(acks[0]!.body).toMatchObject({ clientId: request.clientId, cursorSeq: active.snapshot.header.changeSeq });
       expect(await store.readMeta('t3.offline-client-id')).toBe(request.clientId);
     }

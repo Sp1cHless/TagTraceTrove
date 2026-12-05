@@ -12,7 +12,7 @@ import { useI18n } from './i18n.js';
  * at a time, a handful of recently viewed entries and three gallery doors.
  * All data comes from the existing gallery/entry APIs; no new endpoints.
  */
-const props = defineProps<{ api: GalleryApi }>();
+const props = defineProps<{ api: GalleryApi; hideAmbientSummary?: boolean }>();
 
 const emit = defineEmits<{
   'open-entry': [entryId: number];
@@ -186,6 +186,7 @@ function onVisibilityChange(): void {
 }
 
 onMounted(() => {
+  if (props.hideAmbientSummary) return;
   document.addEventListener('visibilitychange', onVisibilityChange);
   startAmbientRotation();
 });
@@ -216,7 +217,7 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else-if="!isEmptyHome">
-      <div class="home-hero">
+      <div class="home-hero" :class="{ 'home-hero-single-column': hideAmbientSummary }">
         <div class="home-hero-copy">
           <p class="eyebrow">{{ greeting }} · {{ t('home.eyebrow') }}</p>
           <h2 class="home-title">{{ t('home.title') }}</h2>
@@ -233,6 +234,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <aside
+          v-if="!hideAmbientSummary"
           class="home-ambient"
           data-testid="home-ambient"
           role="group"
@@ -242,12 +244,11 @@ onBeforeUnmount(() => {
           @focusin="stopAmbientRotation()"
           @focusout="startAmbientRotation()"
         >
-          <p class="home-ambient-label">{{ t('home.ambient.label') }}</p>
           <div class="home-ambient-value-wrap">
             <div v-if="loading" class="home-ambient-skeleton" aria-hidden="true" />
             <Transition v-else name="home-ambient" mode="out-in">
               <div :key="ambientItem.id" class="home-ambient-message" data-testid="home-ambient-message">
-                <strong>{{ ambientItem.title }}</strong>
+                <strong :title="ambientItem.title">{{ ambientItem.title }}</strong>
                 <span>{{ ambientItem.detail }}</span>
               </div>
             </Transition>
@@ -347,6 +348,7 @@ onBeforeUnmount(() => {
   padding-bottom: var(--space-8);
   border-bottom: 1px solid var(--border-subtle);
 }
+.home-hero-single-column { grid-template-columns: minmax(0, 1fr); }
 
 .home-title {
   margin: var(--space-3) 0 0;
@@ -363,16 +365,27 @@ onBeforeUnmount(() => {
   flex-direction: column;
   justify-content: space-between;
   gap: var(--space-4);
-  min-height: 10.75rem;
+  height: 10.75rem;
+  min-width: 0;
   padding: var(--space-6);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   background: var(--surface-muted);
 }
 
-.home-ambient-label { margin: 0; color: var(--text-muted); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
-.home-ambient-value-wrap { display: flex; min-height: 4rem; align-items: center; }
-.home-ambient-message strong { display: block; font-size: 1.15rem; font-weight: 700; line-height: 1.3; letter-spacing: -0.01em; }
+.home-ambient-value-wrap { display: flex; flex: 1; min-width: 0; min-height: 0; align-items: center; }
+.home-ambient-message { min-width: 0; width: 100%; }
+.home-ambient-message strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
 .home-ambient-message span { display: block; margin-top: var(--space-2); color: var(--text-muted); font-size: 0.8rem; line-height: 1.45; }
 .home-ambient-skeleton { width: 100%; height: 3rem; border-radius: var(--radius-control); background: var(--surface-hover); }
 
@@ -427,7 +440,7 @@ onBeforeUnmount(() => {
 .home-empty-actions { justify-content: center; }
 
 @media (max-width: 64rem) {
-  .home-hero { grid-template-columns: 1fr; }
+  .home-hero { grid-template-columns: minmax(0, 1fr); }
   .home-recent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .home-gallery-grid { grid-template-columns: 1fr; }
 }

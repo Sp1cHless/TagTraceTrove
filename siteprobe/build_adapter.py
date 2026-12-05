@@ -249,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         # network failure is advisory; a data fault — a required field no page answered, a repeated
         # id — refuses the install rather than letting it import nothing later.
         if "--no-probe" not in arguments:
-            report = probe_draft(draft, samples[-1].url, building="work")
+            report = probe_draft(draft, samples[-1].url, building="work", learned_root=LEARNED_ROOT)
             print()
             for line in format_probe_report(report):
                 print(line)

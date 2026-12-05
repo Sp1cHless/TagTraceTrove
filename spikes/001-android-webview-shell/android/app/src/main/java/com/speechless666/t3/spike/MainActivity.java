@@ -55,7 +55,7 @@ public class MainActivity extends BridgeActivity {
                         // No per-image authority round-trip: every picture already carries the
                         // token and a revoked device is refused by the server. Asking again here
                         // doubled the traffic behind each image the page renders or downloads.
-                        PinnedLanTransport.Result result = pair.transport.request(url.getEncodedPath() + (url.getEncodedQuery() == null ? "" : "?" + url.getEncodedQuery()),"GET",null,null,pair.token);
+                        PinnedLanTransport.Result result = pair.request(url.getEncodedPath() + (url.getEncodedQuery() == null ? "" : "?" + url.getEncodedQuery()),"GET",null,null);
                         String mime = result.contentType == null ? "application/octet-stream" : result.contentType.split(";")[0];
                         return new WebResourceResponse(mime,null,result.status,result.status < 400 ? "OK" : "Rejected",Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(result.bytes));
                     } catch (Exception e) { return new WebResourceResponse("text/plain","UTF-8",503,"Pairing required",Collections.emptyMap(),new ByteArrayInputStream(new byte[0])); }
@@ -114,8 +114,8 @@ public class MainActivity extends BridgeActivity {
                 // Check foreign identity before showing any replacement action or sending a claim.
                 PairingState.validateReplacement(payload, previous, true);
                 new AlertDialog.Builder(this).setTitle("Confirm replacement pairing")
-                    .setMessage("Trust only a new QR generated on your desktop for the same library. Replace the saved certificate and device authorization? Existing offline copy and queued edits stay intact; normal same-library reconnect can resume synchronization. If the library identity differs, keep this connection and export queued work first.")
-                    .setPositiveButton("Replace pairing; keep offline work", (d,w) -> claimConfirmed(payload, previous, trace))
+                    .setMessage("Trust only a new QR generated on your desktop for the same library. Add this address and renew this device's authorization? Addresses already paired (for other Wi-Fi networks), the offline copy and queued edits stay intact; normal same-library reconnect can resume synchronization. If the library identity differs, keep this connection and export queued work first.")
+                    .setPositiveButton("Add address; keep offline work", (d,w) -> claimConfirmed(payload, previous, trace))
                     .setNegativeButton("Keep current pairing", (d,w) -> trace.finish("cancelled"))
                     .setOnCancelListener(d -> trace.finish("cancelled")).show(); return;
             }
@@ -139,10 +139,11 @@ public class MainActivity extends BridgeActivity {
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
                 trace.stage("replacement_check"); PairingState.validateReplacement(payload, previous, true);
-                PairingState paired = PairingState.claim(payload, trace);
+                PairingState paired = PairingState.claim(payload, previous, trace);
                 trace.stage("vault_save"); PairingVault vault = new PairingVault(this); vault.save(paired);
                 trace.stage("vault_readback"); PairingState stored = vault.load();
-                if (stored == null || !paired.libraryId.equals(stored.libraryId) || !paired.deviceId.equals(stored.deviceId) || !paired.token.equals(stored.token)) throw new SecurityException("Pairing readback failed");
+                if (stored == null || !paired.libraryId.equals(stored.libraryId) || !paired.deviceId.equals(stored.deviceId) || !paired.token.equals(stored.token)
+                    || !paired.pin.equals(stored.pin) || !stored.transport.endpoint.equals(paired.transport.endpoint)) throw new SecurityException("Pairing readback failed");
                 trace.passed("vault_readback"); trace.finish("success");
                 runOnUiThread(() -> { new AlertDialog.Builder(this).setMessage("Encrypted connection paired. Offline work was kept.").setPositiveButton("OK",(d,w) -> bridge.getWebView().reload()).show(); });
             }

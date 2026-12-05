@@ -88,11 +88,19 @@ public final class PinnedLanTransport {
             if (built == null) {
                 okhttp3.OkHttpClient.Builder builder = new okhttp3.OkHttpClient.Builder().sslSocketFactory(context().getSocketFactory(),trust())
                     .followRedirects(false).followSslRedirects(false)
+                    // One pinned certificate serves every remembered LAN address. The leaf
+                    // pin above is the identity (checked on every fresh connection and at
+                    // the head of every pooled one); hostname verification would instead
+                    // bind the pairing to the single IP the certificate was minted for and
+                    // is therefore deliberately not performed.
+                    .hostnameVerifier((host, session) -> true)
                     .callTimeout(45,java.util.concurrent.TimeUnit.SECONDS).writeTimeout(15,java.util.concurrent.TimeUnit.SECONDS)
                     // The capability endpoint doubles as the connection health probe: the page
                     // asks it every few seconds and must notice a server that has gone away
-                    // promptly, so it gets a 2s connect timeout instead of the full 8s.
-                    .connectTimeout(healthProbe ? 2 : 8,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS);
+                    // promptly, so it gets a 2s connect timeout instead of the full timeout.
+                    // A read may have to step past one dead remembered address first; 3s keeps
+                    // that bounded without failing a healthy LAN connection.
+                    .connectTimeout(healthProbe ? 2 : 3,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS);
                 if (read) {
                     built = builder.retryOnConnectionFailure(true).build();
                     if (healthProbe) healthProbeClient = built; else readClient = built;

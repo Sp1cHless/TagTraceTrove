@@ -41,7 +41,10 @@ public class PairedBootstrapBytesTest {
                 // Same authority and transport operations as PairedTransportPlugin.request.
                 state.verify();
                 byte[] body=args.isNull("body")?null:Base64.getDecoder().decode(args.getString("body"));
-                PinnedLanTransport.Result result=state.transport.request(args.getString("path"),args.getString("method"),args.isNull("contentType")?null:args.getString("contentType"),body,state.token);
+                String method=args.getString("method"), contentType=args.isNull("contentType")?null:args.getString("contentType");
+                PinnedLanTransport.Result result=("GET".equals(method)||"HEAD".equals(method))
+                    ? state.request(args.getString("path"),method,contentType,body)
+                    : state.transport.request(args.getString("path"),method,contentType,body,state.token);
                 JSONObject reply=new JSONObject().put("status",result.status).put("url","https://localhost"+result.path).put("contentType",result.contentType==null?JSONObject.NULL:result.contentType).put("body",Base64.getEncoder().encodeToString(result.bytes));
                 assertFalse(reply.toString().contains(state.token));writer.println(reply);requests++;
             }

@@ -100,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         # home, so what is measured is what would be installed and the real tree is untouched
         # (plan §5-A.3). A network failure is advisory; a data fault refuses the install.
         if "--no-probe" not in arguments:
-            report = probe_draft(draft, sample.url, building="work")
+            report = probe_draft(draft, sample.url, building="work", learned_root=LEARNED_ROOT)
             print()
             for line in format_probe_report(report):
                 print(line)

@@ -50,6 +50,7 @@ async function fixture() {
       if(loseAck && url.pathname==='/api/sync/ack' && response.ok){loseAck=false;throw new TypeError('ACK response lost');}
       return response;
     }}));
+    delete online.fetchSnapshotBlocks; // These faults target the legacy splice protocol.
     const indexedDB=new IDBFactory(),databaseName=randomUUID();let store=createIndexedDbOfflineStore({indexedDB,databaseName});
     const state={mode:'online' as 'online'|'offline',lastFallbackAt:null as string|null,lastReplayError:null as string|null};
     const makeApi=()=>createOfflineAwareGalleryApi(online,store,{clientId:'compound-layout-phone',randomUUID,state});

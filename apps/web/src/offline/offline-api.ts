@@ -81,6 +81,7 @@ export interface OfflineApiState {
   automaticSyncPhase?: 'syncing' | 'updating' | null;
   lastAutomaticSyncError?: string | null;
   lastAutomaticSyncAt?: string | null;
+  offlineRefreshRequest?: number;
   offlineCopyRevision?: string | null;
   lastSnapshotSettlement?: { snapshotSeq: number; acknowledgement: boolean; operations: number; media: number };
   lastFallbackAt: string | null;
@@ -1772,6 +1773,10 @@ export function createOfflineAwareGalleryApi(
   let loadingLibrary: Promise<OfflineLibrary | null> | null = null;
   const stagedObjectUrls = new Map<string, string>();
   let replayPromise: Promise<void> | null = null;
+  let projectPendingDeletes = false;
+  let deletionOwners: { generationId: number; ids: Map<string, number> } | undefined;
+  let supportsSnapshotBlocks = false;
+  let savedCapabilityReport: string | undefined;
   const randomUUID = options.randomUUID ?? randomUuid;
   let clientId = options.clientId ?? '';
   let identityReady: Promise<void> | undefined;
@@ -1804,6 +1809,10 @@ export function createOfflineAwareGalleryApi(
   }
 
   function isOnlineMode(): boolean { return mode === 'online'; }
+
+  function requestOfflineCopyRefresh(): void {
+    if (supportsSnapshotBlocks && options.state) options.state.offlineRefreshRequest = (options.state.offlineRefreshRequest ?? 0) + 1;
+  }
 
   /**
    * Whether the stored snapshot belongs to a library other than the one the
@@ -1962,6 +1971,8 @@ export function createOfflineAwareGalleryApi(
     const operations = await listOperations();
     const media = hasMediaOutbox(store) ? await store.listMedia() : [];
     const local=readLocalFinalState(await store.readMeta(LOCAL_FINAL_STATE_KEY));
+    const pendingDeletes = new Set(operations.filter(row => row.operationKind === 'entry.delete' && row.status === 'pending').map(row => row.opId));
+    projectPendingDeletes = local.deleted.some(row => !row.compiledOpId || pendingDeletes.has(row.compiledOpId));
     const pending = operations.filter((operation) => operation.status === 'pending').length
       + media.filter((upload) => upload.status === 'pending').length
       + local.media.filter(row=>!row.compiled).length + local.deleted.filter(row=>!row.compiledOpId).length;
@@ -2251,7 +2262,12 @@ export function createOfflineAwareGalleryApi(
   async function withFallback<T>(
     onlineCall: () => Promise<T>,
     offlineCall: (library: OfflineLibrary) => T,
+    preferDeletionProjection = true,
   ): Promise<T> {
+    if (isOnlineMode() && projectPendingDeletes && preferDeletionProjection) {
+      const library = await loadOfflineLibrary();
+      if (library && !(await localSnapshotLibraryMismatch()) && projectPendingDeletes) return offlineCall(library);
+    }
     if (mode === 'offline') {
       try {
         const library = await loadOfflineLibrary();
@@ -2264,7 +2280,7 @@ export function createOfflineAwareGalleryApi(
           } else {
             // An authoritative probe can finish while the large local copy is
             // opening. Never let an older offline read overwrite that transition.
-            if (isOnlineMode()) return withFallback(onlineCall, offlineCall);
+            if (isOnlineMode()) return withFallback(onlineCall, offlineCall, preferDeletionProjection);
             setConnectionPhase(null);
             return offlineCall(library);
           }
@@ -3603,12 +3619,14 @@ export function createOfflineAwareGalleryApi(
     return { ...(tagCreates.length ? { tagCreates } : {}), ...(facetCreates.length ? { facetCreates } : {}) };
   }
 
-  async function hasQueuedEntryTags(entryId: number): Promise<boolean> {
+  async function hasQueuedEntryTags(entryId: number, operations?: PendingSyncOperation[]): Promise<boolean> {
     if (!hasOutbox(store)) return false;
+    const queued = (operations ?? await store.list()).filter(row => row.operationKind === 'entry.tags.set' && row.clientId === clientId);
+    if (queued.length === 0) return false;
     const active = await readActiveSnapshot(store);
     const uid = active?.snapshot.payload.entries.find(row => row.id === entryId)?.syncUid;
-    return uid !== undefined && (await store.list()).some(row => row.operationKind === 'entry.tags.set' && row.entityUid.toLowerCase() === uid.toLowerCase()
-      && row.clientId === clientId && row.libraryId === active!.snapshot.header.libraryId && row.syncEpoch === active!.snapshot.header.syncEpoch);
+    return uid !== undefined && queued.some(row => row.entityUid.toLowerCase() === uid.toLowerCase()
+      && row.libraryId === active!.snapshot.header.libraryId && row.syncEpoch === active!.snapshot.header.syncEpoch);
   }
 
   async function hasStagedTag(name: string): Promise<boolean> {
@@ -5137,12 +5155,13 @@ export function createOfflineAwareGalleryApi(
             }
           }
           const first = appliedOperations[0];
-          let candidate = store.captureSnapshot && store.installSnapshot && store.compareSnapshotMeta && online.fetchSnapshotDelta && online.ackSnapshotDelta
+          const canAcknowledge = (online.fetchSnapshotDelta || online.fetchSnapshotBlocks) && online.ackSnapshotDelta;
+          let candidate = store.captureSnapshot && store.installSnapshot && store.compareSnapshotMeta && canAcknowledge
             ? await fetchSnapshotCandidate(online, activeBeforeReplay, await online.getSyncCapabilities(), clientId, await readSnapshotMediaMode(store))
             : { snapshot: await online.fetchSyncSnapshot() };
           // A full fallback registers a fresh server baseline. Reacquire its
           // install-bound ACK for every replay kind, including tag-layout apply.
-          if (!candidate.acknowledgement && online.fetchSnapshotDelta && online.ackSnapshotDelta) {
+          if (!candidate.acknowledgement && canAcknowledge) {
             candidate = await fetchSnapshotCandidate(online, { generationId: 0, snapshot: candidate.snapshot }, await online.getSyncCapabilities(), clientId, await readSnapshotMediaMode(store));
           }
           const snapshot = candidate.snapshot;
@@ -6287,7 +6306,7 @@ export function createOfflineAwareGalleryApi(
       await enqueueDurably(op); invalidateOfflineLibrary(); await setReplayStateFromStore();
       if (isOnlineMode()) await replayPendingOperations();
     },
-    async deleteEntry(entryId) {
+    async deleteEntry(entryId, deleteOptions) {
       if(store.captureLocalFinalState && store.editLocalFinalState){
         const captured=await store.captureLocalFinalState();
         const active=snapshotState(captured.generationId,captured.snapshot,captured.revision).active;
@@ -6296,8 +6315,27 @@ export function createOfflineAwareGalleryApi(
           if(entry.id>0 && await store.readMeta('capability.offlineEntryDelete')!=='1')throw new Error('This library does not support Entry deletion');
           const wasOnline=isOnlineMode();
           await store.editLocalFinalState({kind:'delete',intent:{entryUid:entry.syncUid,clientId,libraryId:active.snapshot.header.libraryId,syncEpoch:active.snapshot.header.syncEpoch,revision:randomUUID()}});
-          invalidateOfflineLibrary();setMode('offline');await setReplayStateFromStore();
-          if(wasOnline)await replayPendingOperations();
+          if (deletionOwners?.generationId !== active.generationId) {
+            deletionOwners = {
+              generationId: active.generationId,
+              ids: new Map(active.snapshot.payload.entries.flatMap(row => row.syncUid ? [[row.syncUid, row.id] as const] : [])),
+            };
+          }
+          invalidateOfflineLibrary();
+          if (deleteOptions?.deferSync) {
+            projectPendingDeletes = true;
+            // The local transaction already succeeded. Status and transport are
+            // separate so a slow or failed replay cannot hold the detail open.
+            void setReplayStateFromStore().then(() => {
+              if (wasOnline) return replayPendingOperations();
+            }).catch(cause => {
+              if (options.state) options.state.lastReplayError = cause instanceof Error ? cause.message : String(cause);
+            });
+            return;
+          }
+          setMode('offline');
+          await setReplayStateFromStore();
+          if (wasOnline) await replayPendingOperations();
           return;
         }
       }
@@ -6556,9 +6594,14 @@ export function createOfflineAwareGalleryApi(
       await ensureClientIdentity();
       return clientId;
     },
-    async getSyncCapabilities(probeOptions?: { replay?: boolean }) {
+    async getSyncCapabilities(probeOptions) {
       try {
         const result = await online.getSyncCapabilities();
+        probeOptions?.onResponse?.();
+        supportsSnapshotBlocks = result.featureFlags?.snapshotBlocks === true;
+        const report = JSON.stringify(result);
+        const offlinePendingEntryAuthorCreate = ['offlineMutations', 'offlineAuthorCreate', 'offlineEntryAuthors', 'offlinePendingEntryAuthors', 'offlinePendingEntryAuthorCreate'].every(flag => result.featureFlags?.[flag] === true);
+        if (report !== savedCapabilityReport) {
         await store.writeMeta('offlineCapabilityReport', JSON.stringify({ checkedAt: new Date().toISOString(), ...result }));
         if(result.featureFlags?.offlineMutations !== undefined)await store.writeMeta('capability.offlineMutations',result.featureFlags.offlineMutations === true ? '1' : '0');
         if(result.featureFlags?.offlineEntryUpdate !== undefined)await store.writeMeta('capability.offlineEntryUpdate',result.featureFlags.offlineEntryUpdate === true ? '1' : '0');
@@ -6570,7 +6613,6 @@ export function createOfflineAwareGalleryApi(
         await store.writeMeta(GALLERY_ORDER_CAPABILITY_KEY, result.featureFlags?.offlineMutations === true && result.featureFlags.offlineGalleryOrder === true ? '1' : '0');
         await store.writeMeta('capability.existingEntryMedia', result.featureFlags?.existingEntryMedia === true ? '1' : '0');
         await store.writeMeta('capability.completeSnapshotDelta', result.featureFlags?.completeSnapshotDelta === true ? '1' : '0');
-        const offlinePendingEntryAuthorCreate = ['offlineMutations', 'offlineAuthorCreate', 'offlineEntryAuthors', 'offlinePendingEntryAuthors', 'offlinePendingEntryAuthorCreate'].every(flag => result.featureFlags?.[flag] === true);
         await store.writeMeta('capability.offlinePendingEntryAuthorCreate', offlinePendingEntryAuthorCreate ? '1' : '0');
         await store.writeMeta('capability.offlineCrossEntryPendingAuthors', offlinePendingEntryAuthorCreate && result.featureFlags?.offlineCrossEntryPendingAuthors === true ? '1' : '0');
         await store.writeMeta('capability.offlineEntryNewType',
@@ -6687,6 +6729,8 @@ export function createOfflineAwareGalleryApi(
             result.featureFlags?.offlineAuthorDirectories === true ? '1' : '0',
           ),
         ]);
+        savedCapabilityReport = report;
+        }
         if (options.state !== undefined) {
           const at = new Date().toISOString();
           const offlineUsageEvents = result.featureFlags?.offlineUsageEvents === true;
@@ -6875,6 +6919,7 @@ export function createOfflineAwareGalleryApi(
       try {
         const result = await online.updateEntry(entryId, input);
         setMode('online');
+        requestOfflineCopyRefresh();
         return result;
       } catch (cause) {
         if (!isOfflineTransportError(cause)) throw cause;
@@ -6911,6 +6956,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.addViewLaterEntry(entryId);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueueEntryViewLater(entryId, true, cause);
@@ -6923,6 +6969,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.removeViewLaterEntry(entryId);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueueEntryViewLater(entryId, false, cause);
@@ -7000,6 +7047,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.assignEntryTag(entryId, input);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueue(cause);
@@ -7074,6 +7122,7 @@ export function createOfflineAwareGalleryApi(
         try {
           await online.renameEntryTag(entryId, tagId, name);
           setMode('online');
+          requestOfflineCopyRefresh();
         } catch (cause) {
           return enqueue(cause);
         }
@@ -7105,6 +7154,7 @@ export function createOfflineAwareGalleryApi(
         try {
           await online.removeEntryTag(entryId, tagId);
           setMode('online');
+          requestOfflineCopyRefresh();
         } catch (cause) {
           return enqueue(cause);
         }
@@ -7155,6 +7205,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.linkEntryAuthorByName(entryId, name);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueue(cause);
@@ -7177,6 +7228,7 @@ export function createOfflineAwareGalleryApi(
         try {
           await online.linkEntryAuthor(entryId, authorId);
           setMode('online');
+          requestOfflineCopyRefresh();
         } catch (cause) {
           return enqueueEntryAuthors(entryId, authorId, true, cause);
         }
@@ -7198,6 +7250,7 @@ export function createOfflineAwareGalleryApi(
         try {
           await online.unlinkEntryAuthor(entryId, authorId);
           setMode('online');
+          requestOfflineCopyRefresh();
         } catch (cause) {
           return enqueueEntryAuthors(entryId, authorId, false, cause);
         }
@@ -7209,6 +7262,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.setEntryRating(entryId, slotId, stars);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueueEntryRating(entryId, slotId, stars, cause);
@@ -7241,6 +7295,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.updateAuthor(authorId, input);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueueProducerProfileUpdate(authorId, input, cause);
@@ -7417,6 +7472,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.setAuthorRating(authorId, slotId, stars);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueueProducerRating(authorId, slotId, stars, cause);
@@ -7650,6 +7706,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.updateCollection(target.id, input);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueueCollectionMetadata(target.id, input, undefined, cause);
@@ -7925,6 +7982,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.createEntryContent(entryId, input);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueue(cause);
@@ -7969,6 +8027,7 @@ export function createOfflineAwareGalleryApi(
         try {
           const result = await online.updateEntryContent(contentId, input);
           setMode('online');
+          requestOfflineCopyRefresh();
           return result;
         } catch (cause) {
           return enqueue(cause);
@@ -7997,6 +8056,7 @@ export function createOfflineAwareGalleryApi(
         try {
           await online.deleteEntryContent(contentId);
           setMode('online');
+          requestOfflineCopyRefresh();
         } catch (cause) {
           return enqueue(cause);
         }
@@ -8027,6 +8087,7 @@ export function createOfflineAwareGalleryApi(
         try {
           await online.reorderEntryContents(entryId, orderedContentIds);
           setMode('online');
+          requestOfflineCopyRefresh();
         } catch (cause) {
           await enqueue(cause);
         }
@@ -8072,22 +8133,38 @@ export function createOfflineAwareGalleryApi(
       );
     },
     async getEntry(entryId) {
-      const active = await readActiveSnapshot(store);
-      const owner = active?.snapshot.payload.entries.find(row => row.id === entryId);
-      const local=readLocalFinalState(await store.readMeta(LOCAL_FINAL_STATE_KEY));
-      if(local.deleted.some(row=>row.entryUid===owner?.syncUid || localCollectionId(row.entryUid)===entryId))throw new Error('This work is deleted locally');
+      const [localRaw, operations] = await Promise.all([store.readMeta(LOCAL_FINAL_STATE_KEY), listOperations()]);
+      const local = readLocalFinalState(localRaw);
       if(entryId<0){
+        if (local.deleted.some(row => localCollectionId(row.entryUid) === entryId)) throw new Error('This work is deleted locally');
+        const active = await readActiveSnapshot(store);
         const library=await loadOfflineLibrary();
         if(!library)throw new Error('This local work is unavailable');
         const settled=active?.snapshot.payload.entries.find(row=>row.syncUid && localCollectionId(row.syncUid)===entryId);
         return library.getEntry(settled?.id??entryId);
       }
-      if (owner && (await listOperations()).some(row => row.operationKind === 'entry.delete' && row.entityUid === owner.syncUid)) throw new Error('Entry deletion is queued locally');
+      const queuedDeletes = operations.filter(row => row.operationKind === 'entry.delete');
+      if (local.deleted.length || queuedDeletes.length) {
+        const generationId = Number(await store.readMeta(ACTIVE_GENERATION_KEY));
+        if (deletionOwners?.generationId !== generationId) {
+          const active = await readActiveSnapshot(store);
+          if (active) {
+            deletionOwners = {
+              generationId: active.generationId,
+              ids: new Map(active.snapshot.payload.entries.flatMap(row => row.syncUid ? [[row.syncUid, row.id] as const] : [])),
+            };
+          } else {
+            deletionOwners = undefined;
+          }
+        }
+        if (local.deleted.some(row => deletionOwners?.ids.get(row.entryUid) === entryId)) throw new Error('This work is deleted locally');
+        if (queuedDeletes.some(row => deletionOwners?.ids.get(row.entityUid) === entryId)) throw new Error('Entry deletion is queued locally');
+      }
       return withFallback(async () => {
         const remote = await online.getEntry(entryId);
         const operations = await listOperations();
         const stagedLayout = operations.some(row => row.operationKind === 'entry.facet.create' && row.payload.entryType === remote.type);
-        const queuedTags = await hasQueuedEntryTags(entryId);
+        const queuedTags = await hasQueuedEntryTags(entryId, operations);
         if (!stagedLayout && !queuedTags) return remote;
         const library = await loadOfflineLibrary();
         if (!library) return remote;
@@ -8100,7 +8177,7 @@ export function createOfflineAwareGalleryApi(
             ...projected.facets.filter(facet => facet.id < 0 && !section.facets.some(row => row.id === facet.id)),
           ] };
         }) };
-      }, (library) => library.getEntry(entryId));
+      }, (library) => library.getEntry(entryId), false);
     },
     listCollections(kind, includeNsfw) {
       return withFallback(

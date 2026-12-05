@@ -433,7 +433,7 @@ def all_templates() -> list[SiteTemplate]:
     return discover()
 
 
-def resolve_input(raw: str) -> tuple[SiteTemplate, str, dict[str, str]]:
+def resolve_input(raw: str, *, target_kind: str | None = None) -> tuple[SiteTemplate, str, dict[str, str]]:
     """Decide which site and which target kind an input names.
 
     A URL is matched against every site's target patterns; a bare string is
@@ -450,11 +450,18 @@ def resolve_input(raw: str) -> tuple[SiteTemplate, str, dict[str, str]]:
     if is_url:
         ranked: list[tuple[tuple[bool, bool, int], SiteTemplate, str, dict[str, str]]] = []
         for template in all_templates():
-            matched = template.match_target(text)
+            if target_kind:
+                rule = template.targets.get(target_kind)
+                info = rule.match(text) if rule else None
+                matched = (target_kind, info) if info is not None else None
+            else:
+                matched = template.match_target(text)
             if matched is None:
                 continue
             kind, info = matched
-            ranked.append((url_preference(template, text), template, kind, info))
+            preference = ((False, not answers_kind(template, kind), source_rank(template))
+                          if target_kind else url_preference(template, text))
+            ranked.append((preference, template, kind, info))
         if ranked:
             # More than one adapter may cover the same URL — a written adapter and a rule set learned
             # for the same site. `url_preference` settles it: the one that can read this URL first,
@@ -466,7 +473,7 @@ def resolve_input(raw: str) -> tuple[SiteTemplate, str, dict[str, str]]:
     else:
         for template in all_templates():
             for kind, rule in template.targets.items():
-                if rule.accepts_name:
+                if rule.accepts_name and (target_kind is None or kind == target_kind):
                     matches.append((template, kind, {"id": text}))
 
     if not matches:

@@ -1844,13 +1844,13 @@ watch(tab, (value) => {
 .tag-merge-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .tag-merge-label { flex: 0 0 5.5rem; color: var(--text-muted); font-size: 0.78rem; font-weight: 700; }
 .tag-merge-apply { justify-self: start; width: fit-content; }
-.primary-button { padding: 0.5rem 0.8rem; border: 1px solid var(--accent); border-radius: 0.55rem; color: white; background: var(--accent); font: inherit; cursor: pointer; }
+.primary-button { padding: 0.5rem 0.8rem; border: 1px solid var(--accent); border-radius: 0.55rem; color: white; background: var(--accent-fill); font: inherit; cursor: pointer; }
 .primary-button:disabled { opacity: 0.55; cursor: default; }
 .secondary-button { padding: 0.5rem 0.8rem; border: 1px solid var(--border-subtle); border-radius: 0.55rem; color: var(--text-primary); background: var(--surface); font: inherit; cursor: pointer; }
 .secondary-button:disabled { opacity: 0.55; cursor: default; }
 .back-button { padding: 0; border: 0; color: var(--accent); background: transparent; font: inherit; cursor: pointer; }
 .danger-button { border-color: #a12626; color: #a12626; }
-.armable-armed { border-color: #a12626; color: #a12626; background: #fff0f0; }
+.armable-armed { border-color: #a12626; color: #a12626; background: var(--error-fill); }
 .unmatched-filter {
   display: flex;
   align-items: center;
@@ -1963,7 +1963,7 @@ watch(tab, (value) => {
 .unassigned-tag-name small { color: var(--text-muted); font-weight: 400; }
 .unassigned-target { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.78rem; color: var(--text-muted); }
 .unassigned-suggestion { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; color: var(--text-muted); }
-.error-message { margin: 0; padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: #fff0f0; }
+.error-message { margin: 0; padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: var(--error-fill); }
 /* The dictionary import door: the button and the file control on one line, and the file control's
    own label can take a line of its own when there is no room. */
 .dictionary-import { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }

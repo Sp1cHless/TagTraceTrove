@@ -586,6 +586,7 @@ def _slug(value: str) -> str:
 
 def probe_draft(draft: dict[str, Any], url: str, *, building: str = "work",
                 site_key: str | None = None, target_kind: str | None = None,
+                learned_root: Path | None = None,
                 run: Any = None) -> Any:
     """Run the runtime once against a **draft**, before it is installed (plan §5-A.3).
 
@@ -601,10 +602,31 @@ def probe_draft(draft: dict[str, Any], url: str, *, building: str = "work",
     import tempfile
 
     from ..generic.probe import ProbeRequest, runtime_probe
+    from ..generic import diagnostics as diag
 
     with tempfile.TemporaryDirectory(prefix="siteprobe-probe-home-") as name:
         home = Path(name)
-        install(draft, home / "local", source="probe")
+        slug = _slug(str(draft.get("tool") or draft.get("key") or "site"))
+        payload = (_merged_with_what_is_already_there(learned_root / slug, draft, slug)
+                   if learned_root is not None else draft)
+        if learned_root is not None:
+            session = dict(payload.get("session") or {})
+            if session.get("profile_dir"):
+                profile = Path(str(session["profile_dir"]))
+                if not profile.is_absolute():
+                    profile = (learned_root / slug / profile).resolve()
+                payload = {**payload, "session": {**session, "profile_dir": str(profile)}}
+        target = install(payload, home / "local", source="probe")
+        expected = target_kind or ("work" if building == "work" else None)
+        template = load_template(target / "site.json")
+        matched = template.match_target(url)
+        if expected and (matched is None or matched[0] != expected):
+            actual = matched[0] if matched else "no target"
+            report = diag.ProbeReport(target=expected)
+            report.add(diag.StageResult("acquisition", "failed",
+                detail=f"the merged adapter routes this address to {actual}, expected {expected}",
+                findings=[diag.acquisition_failed(kind=expected, url=url)]))
+            return report
         request = ProbeRequest(
             url=url, site_key=site_key or str(draft.get("key") or "") or None,
             target_kind=target_kind, building=building, home=home,

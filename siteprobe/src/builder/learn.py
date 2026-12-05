@@ -848,6 +848,9 @@ def load_session(directory: Path, name: str | None = None) -> Sample:
         by_id = {candidate.candidate_id: candidate.value
                  for candidate in result.candidates}
         for key, recorded in (payload.get("fields") or {}).items():
+            if recorded is None:
+                annotated[key] = None
+                continue
             if isinstance(recorded, (list, tuple)):
                 annotated[key] = [str(member) for member in recorded]
                 continue
@@ -866,6 +869,21 @@ def load_session(directory: Path, name: str | None = None) -> Sample:
         selected_rules = {str(field): hypothesis["rule"]
                           for field, hypothesis in (payload.get("hypotheses") or {}).items()
                           if isinstance(hypothesis, dict) and isinstance(hypothesis.get("rule"), dict)}
+        # Old confirm pages let users accept a null proposal, then saved it as the
+        # literal name "None". Recover only confirmed, unpicked empty readings;
+        # a real selected value spelled "None" must remain a value.
+        if payload.get("mode") == "confirm":
+            for field, value in annotated.items():
+                if picks.get(field):
+                    continue
+                hypothesis = (payload.get("hypotheses") or {}).get(field) or {}
+                legacy_empty = (value == "None" and hypothesis.get("value") == "None"
+                                and hypothesis.get("from") == ["confirmed"]
+                                and field in selected_rules
+                                and read_rule(selected_rules[field], capture) is None)
+                if value is None or legacy_empty:
+                    annotated[field] = None
+                    explicitly_absent.add(field)
         # Replay old single clicks with their actual shape. Earlier annotation code
         # saved a group rule for one member, which discarded that field during learning.
         annotated = normalise_selected_members(annotated, result, picks)
@@ -1226,6 +1244,29 @@ def url_pattern_for(samples: list[Sample], prefer: str | None = None) -> str | N
             and all(len({parts[step] for parts in paths}) == 1 for step in range(index))
         ]
         if not prefix_keys:
+            # A route may have optional leading segments: /channel/cn/<work>
+            # and /cn/<work> still share a route immediately before the key.
+            # Align that literal suffix, keeping only the observed prefix depths;
+            # a host-wide fallback would match everything but capture no identity.
+            shared = 0
+            for offset in range(2, min(map(len, paths)) + 1):
+                if len({parts[-offset] for parts in paths}) != 1:
+                    break
+                shared += 1
+            if shared:
+                prefixes = [parts[:-shared - 1] for parts in paths]
+                alternatives = []
+                for depth in sorted({len(parts) for parts in prefixes}):
+                    group = [parts for parts in prefixes if len(parts) == depth]
+                    steps = []
+                    for index in range(depth):
+                        column = {parts[index] for parts in group}
+                        steps.append(re.escape(next(iter(column))) if len(column) == 1 else "[^/?#]+")
+                    alternatives.append("".join(f"/{step}" for step in steps))
+                leading = "(?:" + "|".join(alternatives) + ")"
+                route = "".join(f"/{re.escape(part)}" for part in paths[0][-shared - 1:-1])
+                capture = _identity_capture([parts[-1] for parts in paths])
+                return rf"^https?://{re.escape(host)}{leading}{route}/{capture}/?(?:[?#].*)?$"
             return rf"^https?://{re.escape(host)}/"
         depth = max(prefix_keys) + 1
         paths = [parts[:depth] for parts in paths]

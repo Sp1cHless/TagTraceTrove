@@ -45,7 +45,7 @@ public final class BackgroundTransferPlugin extends Plugin {
  });}
  @PluginMethod public void preflight(PluginCall call){action(call,()->{
    PairingState pair=new PairingVault(getContext()).load();if(pair==null)throw new SecurityException("Pairing required");
-   JSONObject caps=BackgroundTransferWorker.json(pair.transport.request("/api/sync/capabilities","GET",null,null,pair.token));
+   JSONObject caps=BackgroundTransferWorker.json(pair.request("/api/sync/capabilities","GET",null,null));
    if(!pair.libraryId.equals(caps.getString("libraryId")))throw new SecurityException("Pairing scope changed");return JSObject.fromJSONObject(caps);
  });}
  @PluginMethod public void resumeOperations(PluginCall call){action(call,()->{

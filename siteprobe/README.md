@@ -187,8 +187,10 @@ uv sync --extra browser --extra media        # bat 首次运行会自动执行�
 uv sync --extra browser --extra media --extra dev   # 想跑 pytest 时加 dev
 ```
 
-通用层与 hitomi / hanime 只用标准库；18comic 需要 Playwright（用户手动登录）、httpx
-（图片）与 Pillow（还原被打乱的预览图）。
+源码运行需要 Python 3.11 或更新版本。基础依赖 `opencc-python-reimplemented` 用于中文转换。
+`browser` 可选依赖包含 Playwright、httpx 和 curl_cffi，供浏览器采集、登录及适配器请求使用。
+`media` 安装 Pillow，用于还原被打乱的预览图等媒体处理。Windows 发行包自带 Python、这些运行依赖及与
+Playwright 配套的 Chromium、Firefox。依赖分组以 `pyproject.toml` 为准。
 
 ## 已知边界
 

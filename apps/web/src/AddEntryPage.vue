@@ -6,6 +6,7 @@ import type { GalleryApi } from './api/gallery.js';
 import AdvancedImportPanel from './components/AdvancedImportPanel.vue';
 import AppIcon from './components/AppIcon.vue';
 import RuleBuilderPanel from './components/RuleBuilderPanel.vue';
+import EntryStackFit from './components/EntryStackFit.vue';
 import SuggestionInput from './components/SuggestionInput.vue';
 import { entryStackLayerStyle, entryStackLayers } from './entry-media-stack.js';
 import { collectDroppedFiles } from './dropped-files.js';
@@ -1361,14 +1362,16 @@ onBeforeUnmount(() => {
               :alt="t('entry.cover')"
             >
             <div v-else class="entry-stack" data-testid="entry-media-stack">
-              <img
-                v-for="(ref, index) in stackRefs"
-                :key="ref"
-                class="entry-stack-image"
-                :src="ref"
-                :alt="t('entry.cover')"
-                :style="stackLayerStyle(index)"
-              >
+              <EntryStackFit>
+                <img
+                  v-for="(ref, index) in stackRefs"
+                  :key="ref"
+                  class="entry-stack-image"
+                  :src="ref"
+                  :alt="t('entry.cover')"
+                  :style="stackLayerStyle(index)"
+                >
+              </EntryStackFit>
             </div>
           </div>
           <!-- Lower half: the same box, offering a preview rather than a cover. -->

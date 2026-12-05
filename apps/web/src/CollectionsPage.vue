@@ -1174,11 +1174,11 @@ onUnmounted(() => { unsubscribeReconciliation?.(); });
 .collection-organize-hint { margin: 0; padding: 0.6rem 0.75rem; border-radius: var(--radius-control); color: var(--text-muted); background: var(--accent-soft); font-size: 0.78rem; line-height: 1.45; }
 .collection-move-target { display: flex; align-items: center; justify-content: center; width: calc(100% - 0.8rem); min-height: 44px; margin: 0.4rem; padding: 0.35rem 0.6rem; border: 1px dashed var(--accent); border-radius: var(--radius-control); color: var(--accent); background: var(--accent-soft); font: inherit; font-weight: 650; cursor: pointer; touch-action: manipulation; }
 .collection-order-controls { position: absolute; z-index: 3; top: 0.05rem; right: 0.05rem; display: grid; }
-.collection-order-button { display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 50%; color: #fff; background: radial-gradient(circle, rgb(0 0 0 / 58%) 0 0.78rem, transparent 0.82rem); font: inherit; font-weight: 800; cursor: pointer; touch-action: manipulation; }
-.collection-order-button:hover:not(:disabled), .collection-order-button:focus-visible:not(:disabled) { background: radial-gradient(circle, rgb(0 0 0 / 78%) 0 0.78rem, transparent 0.82rem); outline: none; }
+.collection-order-button { display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 50%; color: #fff; background: radial-gradient(circle, rgb(0 0 0 / calc(58% * var(--box-opacity, 1))) 0 0.78rem, transparent 0.82rem); font: inherit; font-weight: 800; cursor: pointer; touch-action: manipulation; }
+.collection-order-button:hover:not(:disabled), .collection-order-button:focus-visible:not(:disabled) { background: radial-gradient(circle, rgb(0 0 0 / calc(78% * var(--box-opacity, 1))) 0 0.78rem, transparent 0.82rem); outline: none; }
 .collection-order-button:disabled { opacity: 0.32; cursor: default; }
-.view-later-remove { position: absolute; top: 0.05rem; left: 0.05rem; z-index: 2; display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 50%; background: radial-gradient(circle, rgb(0 0 0 / 58%) 0 0.68rem, transparent 0.72rem); color: #fff; font: inherit; font-size: 0.9rem; line-height: 1; cursor: pointer; touch-action: manipulation; }
-.view-later-remove:hover { background: radial-gradient(circle, rgb(0 0 0 / 78%) 0 0.68rem, transparent 0.72rem); }
+.view-later-remove { position: absolute; top: 0.05rem; left: 0.05rem; z-index: 2; display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 50%; background: radial-gradient(circle, rgb(0 0 0 / calc(58% * var(--box-opacity, 1))) 0 0.68rem, transparent 0.72rem); color: #fff; font: inherit; font-size: 0.9rem; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.view-later-remove:hover { background: radial-gradient(circle, rgb(0 0 0 / calc(78% * var(--box-opacity, 1))) 0 0.68rem, transparent 0.72rem); }
 .collection-detail { display: grid; gap: 0.8rem; }
 .collection-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
 .collection-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; }
@@ -1206,7 +1206,7 @@ onUnmounted(() => { unsubscribeReconciliation?.(); });
 .collection-create-row input:focus { border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 18%, transparent); }
 .entry-usage-note { color: var(--text-muted); }
 .move-to-parent-target { justify-self: start; min-height: 44px; padding: 0.35rem 0.6rem; border: 1px dashed var(--accent); border-radius: 0.5rem; color: var(--accent); background: var(--accent-soft); font: inherit; font-weight: 650; cursor: pointer; touch-action: manipulation; transition: transform 140ms ease, background 140ms ease; }
-.move-to-parent-target.drop-active { transform: scale(1.04); border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.move-to-parent-target.drop-active { transform: scale(1.04); border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent-fill) 12%, transparent); }
 .entry-card[draggable='true'] { cursor: grab; }
 .recent-tab-drop { border-style: dashed; border-color: var(--accent); }
 @media (max-width: 44rem) {

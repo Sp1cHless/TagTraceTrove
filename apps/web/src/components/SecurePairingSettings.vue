@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { useI18n } from '../i18n.js';
 
 const { t } = useI18n();
@@ -21,13 +21,31 @@ const issue = ref<string | null>(null);
 const image = ref<string | null>(null);
 const payload = ref<string | null>(null);
 const devices = ref<{ deviceId: string; deviceName: string; revoked: boolean }[]>([]);
+const addresses = ref<{ address: string; interface: string; virtual: boolean }[]>([]);
+const selectedAddress = ref('');
 const native = typeof document !== 'undefined' && document.querySelector('meta[name="t3-native-shell"]') !== null;
+function applyAddresses(items: typeof addresses.value): void {
+  addresses.value = items;
+  if (!addresses.value.some(item => item.address === selectedAddress.value)) selectedAddress.value = addresses.value[0]?.address ?? '';
+}
+/** The picker is the only place that decides which interface the QR advertises; a
+ *  virtual adapter (WSL/Hyper-V) is listed but never the default. Silent on mount. */
+async function loadAddresses(): Promise<void> {
+  try {
+    const status = await fetch('/api/pairing/status', { headers: { 'x-t3-desktop': '1' } });
+    if (!status.ok) return;
+    const state = await status.json() as { addresses?: typeof addresses.value };
+    applyAddresses(state.addresses ?? []);
+  } catch { /* the QR action reports its own failure */ }
+}
+onMounted(() => { if (!native) void loadAddresses(); });
 async function admin(path: string, body?: unknown): Promise<unknown> {
   const status = await fetch('/api/pairing/status', { headers: { 'x-t3-desktop': '1' } });
   if (!status.ok) throw new Error('Encrypted pairing is not enabled here. Start desktop with a private T3_PAIRED_HOST; legacy LAN HTTP is limited development transport, not secure pairing.');
-  const state = await status.json() as { csrf: string; devices: typeof devices.value; recovery?: typeof recovery.value };
+  const state = await status.json() as { csrf: string; devices: typeof devices.value; recovery?: typeof recovery.value; addresses?: typeof addresses.value };
   recovery.value = state.recovery ?? null;
   devices.value = state.devices;
+  if (state.addresses) applyAddresses(state.addresses);
   if (path === 'status') return state;
   const response = await fetch(`/api/pairing/${path}`, { method: 'POST', headers: { 'x-t3-csrf': state.csrf, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   if (!response.ok) throw new Error('Desktop pairing authorization rejected');
@@ -36,10 +54,13 @@ async function admin(path: string, body?: unknown): Promise<unknown> {
 async function issueQr(): Promise<void> {
   if (busy.value) return; busy.value = true; issue.value = null;
   try {
-    const result = await admin('offer') as { svg: string; payload: unknown };
+    const result = await admin('offer', selectedAddress.value === '' ? undefined : { address: selectedAddress.value }) as { svg: string; payload: unknown };
     image.value = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.svg)}`; payload.value = JSON.stringify(result.payload);
-  } catch (cause) { issue.value = cause instanceof Error ? cause.message : t('pairing.unavailable'); }
-  finally { busy.value = false; }
+  } catch (cause) {
+    issue.value = cause instanceof Error ? cause.message : t('pairing.unavailable');
+  } finally {
+    busy.value = false;
+  }
 }
 async function revoke(deviceId: string): Promise<void> {
   if (busy.value) return; busy.value = true; issue.value = null;
@@ -67,6 +88,12 @@ function pairNative(): void {
     <strong>{{ t('pairing.panelTitle') }}</strong>
     <template v-if="native"><button type="button" @click="pairNative">{{ t('pairing.scanDesktopQr') }}</button><small>{{ t('pairing.failureKeepsWork') }}</small></template>
     <template v-else>
+      <label v-if="addresses.length" class="pairing-address">{{ t('pairing.addressLabel') }}
+        <select v-model="selectedAddress" data-testid="pairing-address">
+          <option v-for="item in addresses" :key="item.address" :value="item.address">{{ item.interface }} · {{ item.address }}{{ item.virtual ? ` (${t('pairing.addressVirtual')})` : '' }}</option>
+        </select>
+      </label>
+      <small v-if="addresses.length" class="muted pairing-hint">{{ t('pairing.addressHint') }}</small>
       <!-- The two everyday actions share one row, half of it each, in the app's
            usual button shape: this sheet is a quick pass, not a page. -->
       <div class="pairing-actions">
@@ -91,6 +118,9 @@ function pairNative(): void {
 </template>
 <style scoped>
 .secure-pairing-settings { display: grid; gap: .65rem; padding-block: 1rem; }
+.pairing-address { display: grid; gap: .35rem; }
+.pairing-address select { min-height: 44px; max-width: 100%; }
+.pairing-hint { margin-top: -.35rem; }
 .pairing-actions { display: flex; align-items: stretch; gap: .5rem; }
 .pairing-actions button { flex: 1 1 0; min-width: 0; }
 textarea { display: block; width: 100%; min-height: 5rem; }

@@ -12,6 +12,12 @@ export interface LocalMediaIntent {
   compiled?:{opId:string; revision:string; refs:Array<{key:string;ref:string}>; uploaded:string[]};
 }
 export interface LocalDeleteIntent {entryUid:string;libraryId:string;syncEpoch:string;clientId:string;revision:string;compiledOpId?:string}
+
+export function sameLocalDeleteIntent(left: LocalDeleteIntent, right: LocalDeleteIntent): boolean {
+  return left.entryUid === right.entryUid && left.clientId === right.clientId
+    && left.libraryId === right.libraryId && left.syncEpoch === right.syncEpoch
+    && left.revision === right.revision && left.compiledOpId === right.compiledOpId;
+}
 export interface LocalFinalState {
   version:1; drafts:string[]; mediaDrafts:string[]; mediaOrder:string[]; deferredMedia:string[];derived:string[];
   media:LocalMediaIntent[]; deleted:LocalDeleteIntent[];
@@ -67,7 +73,9 @@ export function mergeImportedLocalFinalState(raw:unknown,imported:LocalFinalStat
   for(const intent of imported.deleted){
     if(intent.compiledOpId && !operations.some(row=>row.opId===intent.compiledOpId && row.operationKind==='entry.delete' && row.entityUid===intent.entryUid))throw new Error('Local deletion submission is missing');
     const existing=local.deleted.find(row=>row.entryUid===intent.entryUid);
-    if(existing && JSON.stringify(existing)!==JSON.stringify(intent))throw new Error('Newer local deletion exists; nothing was restored');
+    if (existing && !sameLocalDeleteIntent(existing, intent)) {
+      throw new Error('Newer local deletion exists; nothing was restored');
+    }
     if(!existing)local.deleted.push(structuredClone(intent));
   }
   for(const id of imported.deferredMedia){if(!media.some(row=>row.uploadId===id))throw new Error('Deferred image bytes are missing');if(!local.deferredMedia.includes(id))local.deferredMedia.push(id);if(!local.mediaDrafts.includes(id))local.mediaDrafts.push(id);}

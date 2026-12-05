@@ -21,7 +21,9 @@ import PagedCardGrid from './components/PagedCardGrid.vue';
 import EntryCard from './components/EntryCard.vue';
 import CoverComposition from './components/CoverComposition.vue';
 import LazyCardImage from './components/LazyCardImage.vue';
-import { rowsPerPage, showNsfw } from './stores/preferences.js';
+import WallpaperBackdrop from './components/WallpaperBackdrop.vue';
+import { showNsfw } from './stores/preferences.js';
+import { useCardGridLayout } from './card-grid-layout.js';
 import { flattenCollectionOptions, type CollectionMenuOption } from './collection-tree.js';
 import type { CollectionRecordDto } from '@t3/shared';
 import { useI18n } from './i18n.js';
@@ -106,6 +108,7 @@ const activeAuthorInViewLater = computed(() => (
   activeAuthor.value !== null && viewLaterAuthorIds.value.includes(activeAuthor.value.id)
 ));
 const activeDirectoryId = ref<number | null>(null);
+const worksSection = ref<HTMLElement | null>(null);
 const returnScrollPositions: number[] = [...(props.initialReturnScrollPositions ?? [])];
 let resolveInitialRender!: () => void;
 const initialRenderReady = new Promise<void>((resolve) => {
@@ -252,26 +255,8 @@ const activeDirectory = computed(() => activeAuthor.value?.directories
 type AuthorSort = 'date-desc' | 'date-asc' | 'title-asc' | 'title-desc' | 'type' | 'random';
 // Newest first by default, mirroring the gallery's date order.
 const authorSort = ref<AuthorSort>((initialDetailState?.sort as AuthorSort | undefined) ?? 'date-desc');
-// One page of loose works; Directories always render above them (they are
-// drop targets, so they must never be pushed onto a later page).
-// `.author-card-grid` renders a fixed 6 / 3 / 2 columns (see the styles below),
-// so one server page must request exactly the rows that fit on screen:
-// columns × the rows-per-page preference, doubled on phones where the grid is
-// short — the same formula the shared card grid uses. A hardcoded page size left
-// the last row half empty and paginated a screen early.
-const worksColumns = ref(6);
-const worksRowMultiplier = ref(1);
-
-function measureWorksGrid(): void {
-  if (typeof window.matchMedia !== 'function') return;
-  worksColumns.value = window.matchMedia('(max-width: 30rem)').matches
-    ? 2
-    : window.matchMedia('(max-width: 52rem)').matches ? 3 : 6;
-  worksRowMultiplier.value = window.matchMedia('(max-width: 44rem)').matches ? 2 : 1;
-}
-
-const pageSize = computed(() => worksColumns.value * rowsPerPage.value * worksRowMultiplier.value);
-measureWorksGrid();
+// Directories render above the paged works and remain available as drop targets.
+const { pageSize, gridStyle: worksGridStyle } = useCardGridLayout();
 const workPageItems = ref<AuthorWorkPageItem[]>([]);
 const workTotal = ref(0);
 const workRequestId = ref(0);
@@ -569,7 +554,7 @@ const authorHasWorks = computed(() => {
   );
 });
 
-async function loadAuthorWorks(resetPage = false): Promise<void> {
+async function loadAuthorWorks(resetPage = false, keepOnError = false): Promise<void> {
   const author = activeAuthor.value;
   if (!author) {
     workPageItems.value = [];
@@ -607,7 +592,7 @@ async function loadAuthorWorks(resetPage = false): Promise<void> {
     });
   } catch (cause) {
     if (requestId === workRequestId.value) {
-      workPageItems.value = [];
+      if (!keepOnError) workPageItems.value = [];
       error.value = cause instanceof Error ? cause.message : t('author.filterError');
     }
     return;
@@ -616,7 +601,7 @@ async function loadAuthorWorks(resetPage = false): Promise<void> {
   const maxPage = Math.max(1, Math.ceil(result.total / pageSize.value));
   if (page.value > maxPage) {
     page.value = maxPage;
-    await loadAuthorWorks(false);
+    await loadAuthorWorks(false, keepOnError);
     return;
   }
   workPageItems.value = result.items;
@@ -624,9 +609,26 @@ async function loadAuthorWorks(resetPage = false): Promise<void> {
 }
 
 async function setWorkPage(nextPage: number): Promise<void> {
+  const authorId = activeAuthor.value?.id;
+  const directoryId = activeDirectoryId.value;
   page.value = Math.min(Math.max(1, nextPage), pageCount.value);
   await loadAuthorWorks(false);
-  await scrollCurrentViewToTop();
+  await nextTick();
+  if (activeAuthor.value?.id !== authorId || activeDirectoryId.value !== directoryId) return;
+  const section = worksSection.value;
+  if (directoryId !== null || !section) {
+    await scrollCurrentViewToTop();
+    return;
+  }
+  // Mobile navigation stays above the works; measure its current height rather
+  // than assuming a fixed author biography or header size.
+  const header = section.closest('.gallery-app')?.querySelector<HTMLElement>('.app-header');
+  const headerStyle = header ? window.getComputedStyle(header) : null;
+  const headerInset = header && (headerStyle?.position === 'sticky' || headerStyle?.position === 'fixed')
+    ? header.getBoundingClientRect().height + Math.max(0, Number.parseFloat(headerStyle.top) || 0)
+    : 0;
+  const top = Math.max(0, window.scrollY + section.getBoundingClientRect().top - headerInset - 12);
+  window.scrollTo({ top, left: 0, behavior: 'auto' });
 }
 
 watch(pageSize, (nextSize, previousSize) => {
@@ -786,7 +788,6 @@ function openAuthorTag(tagId: number, tagName: string): void {
 }
 
 onMounted(async () => {
-  window.addEventListener('resize', measureWorksGrid);
   try {
     await Promise.all([loadAuthorAlternates(), loadAuthorListFilterOptions(), applyAuthorListFilters(false)]);
     if (props.initialAuthorId) {
@@ -812,7 +813,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   rememberAuthorNavigationState();
-  window.removeEventListener('resize', measureWorksGrid);
 });
 
 async function closeAuthor(): Promise<void> {
@@ -1389,7 +1389,48 @@ async function waitUntilReady(): Promise<void> {
   await nextTick();
 }
 
-defineExpose({ goBack, waitUntilReady });
+function removeWork(entryId: number): void {
+  if (!workPageItems.value.some(work => work.id === entryId)) return;
+  workRequestId.value += 1;
+  workPageItems.value = workPageItems.value.filter(work => work.id !== entryId);
+  workTotal.value = Math.max(0, workTotal.value - 1);
+  const author = activeAuthor.value;
+  if (author) {
+    activeAuthor.value = {
+      ...author,
+      looseEntries: author.looseEntries.filter(work => work.id !== entryId),
+      ...(author.looseEntryCount !== undefined && (author.looseEntries.some(work => work.id === entryId)
+        || (activeDirectoryId.value === null && !filterFlat.value))
+        ? { looseEntryCount: Math.max(0, author.looseEntryCount - 1) }
+        : {}),
+      directories: author.directories.map(directory => {
+        if (directory.id !== activeDirectoryId.value && !directory.entries.some(work => work.id === entryId)) return directory;
+        return {
+          ...directory,
+          entries: directory.entries.filter(work => work.id !== entryId),
+          ...(directory.entryCount === undefined ? {} : { entryCount: Math.max(0, directory.entryCount - 1) }),
+        };
+      }),
+    };
+  }
+  if (workPageItems.value.length === 0 && workTotal.value > 0) {
+    page.value = Math.min(page.value, pageCount.value);
+    void loadAuthorWorks(false, true);
+  }
+}
+
+async function refreshAfterEntry(): Promise<void> {
+  const author = activeAuthor.value;
+  if (!author) return;
+  await Promise.allSettled([
+    loadAuthorWorks(false, true),
+    props.api.getAuthor(author.id).then(detail => {
+      if (activeAuthor.value === author) activeAuthor.value = detail;
+    }),
+  ]);
+}
+
+defineExpose({ goBack, waitUntilReady, removeWork, refreshAfterEntry });
 
 function beginDirectoryEdit(): void {
   if (!activeDirectory.value) return;
@@ -1496,7 +1537,7 @@ async function removeFromDirectory(): Promise<void> {
         class="work-move-hint"
       >{{ t('directory.removeHint') }}</p>
       <p v-if="workTotal === 0" class="muted">{{ t('directory.empty') }}</p>
-      <div v-else class="author-card-grid">
+      <div v-else class="author-card-grid" :style="worksGridStyle">
         <EntryCard
           v-for="work in workPageItems"
           :key="work.id"
@@ -1559,9 +1600,11 @@ async function removeFromDirectory(): Promise<void> {
               class="add-to-collection-menu"
               role="menu"
             >
-              <p v-if="authorCollectionOptions.length === 0" class="muted">
-                {{ t('collections.empty') }}
-              </p>
+              <WallpaperBackdrop />
+              <div class="add-to-collection-menu-body" role="presentation">
+                <p v-if="authorCollectionOptions.length === 0" class="muted">
+                  {{ t('collections.empty') }}
+                </p>
                 <button
                   v-for="collection in authorCollectionOptions"
                   :key="collection.id"
@@ -1577,6 +1620,7 @@ async function removeFromDirectory(): Promise<void> {
                 >
                   {{ authorCollectionIds.includes(collection.id) ? '✓ ' : '' }}{{ collection.title }}
                 </button>
+              </div>
             </div>
           </div>
           <IconButton
@@ -1831,7 +1875,7 @@ async function removeFromDirectory(): Promise<void> {
         </div>
       </section>
 
-      <section class="author-works">
+      <section ref="worksSection" class="author-works">
         <div class="works-heading">
           <h2>{{ t('author.works') }}</h2>
           <label class="sort-control">
@@ -1901,6 +1945,7 @@ async function removeFromDirectory(): Promise<void> {
             v-if="directoryCards.length > 0 && !filterFlat"
             data-testid="author-directory-row"
             class="author-card-grid directory-row"
+            :style="worksGridStyle"
           >
             <article
               v-for="card in directoryCards"
@@ -1941,7 +1986,7 @@ async function removeFromDirectory(): Promise<void> {
               >{{ t('directory.moveHere') }}</button>
             </article>
           </div>
-          <div v-if="visibleWorkCards.length > 0" class="author-card-grid">
+          <div v-if="visibleWorkCards.length > 0" class="author-card-grid" :style="worksGridStyle">
             <EntryCard
               v-for="card in visibleWorkCards"
               :key="cardKey(card)"
@@ -2402,12 +2447,12 @@ async function removeFromDirectory(): Promise<void> {
 .author-toolbar-actions { display: flex; align-items: center; gap: 0.75rem; margin-left: auto; }
 .directory-edit-actions { display: grid; justify-items: stretch; gap: 0.35rem; }
 .directory-remove-target { padding: 0.35rem 0.6rem; border: 1px dashed #b84a4a; border-radius: 0.5rem; color: #a12626; background: transparent; font: inherit; cursor: pointer; transition: transform 140ms ease, background 140ms ease; }
-.directory-remove-target.drop-target { transform: scale(1.04); background: color-mix(in srgb, #b84a4a 14%, transparent); }
+.directory-remove-target.drop-target { transform: scale(1.04); background: rgb(184 74 74 / calc(14% * var(--box-opacity, 1))); }
 .text-button { padding: 0; border: 0; color: var(--accent); background: transparent; font: inherit; cursor: pointer; }
 .secondary-button, .primary-button, .add-button, .pagination button { padding: 0.45rem 0.7rem; border: 1px solid var(--border-subtle); border-radius: 0.55rem; color: var(--text-primary); background: var(--surface); font: inherit; cursor: pointer; }
 .danger-button { border-color: #a12626; color: #a12626; }
-.armable-armed { border-color: #a12626; color: #a12626; background: #fff0f0; }
-.primary-button { color: white; border-color: var(--accent); background: var(--accent); }
+.armable-armed { border-color: #a12626; color: #a12626; background: var(--error-fill); }
+.primary-button { color: white; border-color: var(--accent); background: var(--accent-fill); }
 .add-button { border-style: dashed; color: var(--text-muted); background: transparent; }
 .author-information-board { overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 0.9rem; background: var(--surface-muted); }
 .author-information-board > * { margin: 0; padding: 1rem; }
@@ -2480,17 +2525,11 @@ async function removeFromDirectory(): Promise<void> {
 .author-edit-form input, .author-edit-form textarea, .compact-editor input { padding: 0.6rem; border: 1px solid var(--border-subtle); border-radius: 0.55rem; color: var(--text-primary); background: var(--surface); font: inherit; }
 .author-works { display: grid; gap: 0.85rem; margin-top: 0.5rem; }
 .works-heading h2 { margin: 0; }
-.author-card-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.8rem; }
+.author-card-grid { display: grid; gap: 0.8rem; }
 .directory-row {
   padding-bottom: 0.9rem;
   margin-bottom: 0.4rem;
   border-bottom: 1px dashed var(--border-subtle);
-}
-@media (max-width: 52rem) {
-  .author-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@media (max-width: 30rem) {
-  .author-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .author-card { overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 0.8rem; background: var(--surface-muted); transition: transform 140ms ease, border-color 140ms ease; }
 .author-card[draggable='true'] { cursor: grab; }
@@ -2543,10 +2582,10 @@ async function removeFromDirectory(): Promise<void> {
 .entry-merge-title-field input { width: 100%; }
 .entry-merge-source-option > span { display: grid; min-width: 0; gap: 0.2rem; }
 .entry-merge-source-option small { overflow-wrap: anywhere; color: var(--text-muted); }
-.entry-merge-warning { padding: 0.7rem; border-radius: 0.55rem; color: #a12626; background: #fff0f0; }
+.entry-merge-warning { padding: 0.7rem; border-radius: 0.55rem; color: #a12626; background: var(--error-fill); }
 .entry-merge-actions { display: flex; justify-content: flex-end; gap: 0.55rem; }
 .work-move-target { width: 100%; min-height: 44px; padding: 0.5rem 0.7rem; border: 0; border-top: 1px solid var(--border-subtle); color: var(--accent); background: var(--accent-soft); font: inherit; font-size: 0.78rem; font-weight: 750; cursor: pointer; }
-.work-move-target:hover, .work-move-target:focus-visible { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.work-move-target:hover, .work-move-target:focus-visible { background: color-mix(in srgb, var(--accent-fill) 18%, var(--surface)); }
 .author-card-main > img, .cover-placeholder, .directory-cover { width: 100%; height: 8rem; }
 .author-card-main > img { display: block; object-fit: contain; }
 .cover-placeholder { display: grid; place-items: center; color: var(--tag-text); background: var(--tag-background); font-size: 2rem; font-weight: 850; }
@@ -2564,14 +2603,14 @@ async function removeFromDirectory(): Promise<void> {
 .directory-heading p, .author-list-heading p, .muted { color: var(--text-muted); }
 .pagination { justify-content: center; }
 .pagination button:disabled { cursor: default; opacity: 0.4; }
-.author-error { padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: #fff0f0; }
+.author-error { padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: var(--error-fill); }
 .author-filter-wrap { margin-bottom: 0.35rem; }
 .author-gallery-badge {
   display: inline-block;
   padding: 0.12rem 0.5rem;
   border-radius: 999px;
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: color-mix(in srgb, var(--accent-fill) 12%, transparent);
   font-size: 0.68rem;
   font-weight: 700;
   vertical-align: middle;
@@ -2581,7 +2620,7 @@ async function removeFromDirectory(): Promise<void> {
 /* The anchor is editable in edit mode, so it has to look like something you can click — and the
    "no Gallery yet" state has to be visible before an author has their first work. */
 .author-gallery-badge-editable { cursor: pointer; }
-.author-gallery-badge-editable:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.author-gallery-badge-editable:hover { background: color-mix(in srgb, var(--accent-fill) 22%, transparent); }
 .author-gallery-anchor-input {
   width: 9rem;
   margin-left: 0.4rem;
@@ -2601,7 +2640,7 @@ async function removeFromDirectory(): Promise<void> {
 /* The dimension's own delete, left of the arrows. Muted until hovered: it sits in a row people come
    to for the stars, and it is the one control here that reaches every author of the Gallery. */
 .rating-delete-button { padding: 0.05rem 0.3rem; border: none; border-radius: 0.35rem; color: var(--text-muted); background: none; font-size: 0.9rem; line-height: 1; cursor: pointer; }
-.rating-delete-button:hover { color: var(--danger, #b3261e); background: color-mix(in srgb, var(--danger, #b3261e) 12%, transparent); }
+.rating-delete-button:hover { color: var(--danger, #b3261e); background: rgb(179 38 30 / calc(12% * var(--box-opacity, 1))); }
 /* The two halves of the rating block, side by side when there is room. `minmax(0, 1fr)` so a long
    dimension name or a 10-zone star picker cannot push a half wider than its share — a grid item
    defaults to `min-width: auto`, which is what would make the left half eat the right one. */

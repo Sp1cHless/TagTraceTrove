@@ -118,4 +118,23 @@ Thread.Sleep(150);
 LauncherPolicy.StopProcessTree(child);
 Assert(child.HasExited, "launcher Exit must terminate the owned server process tree");
 
+string netstat = string.Join(Environment.NewLine, [
+    "Active Connections",
+    "  Proto  Local Address          Foreign Address        State           PID",
+    "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1234",
+    "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       12160",
+    "  TCP    127.0.0.1:8765         127.0.0.1:53474        ESTABLISHED     9001",
+    "  TCP    127.0.0.1:18765        0.0.0.0:0              LISTENING       7777",
+    "  UDP    0.0.0.0:8765           *:*                                    555",
+]);
+Assert(LauncherPolicy.ListeningProcessId(netstat, 8765) == 12160, "the port owner must be read from the LISTENING row");
+Assert(LauncherPolicy.ListeningProcessId(netstat, 135) == 1234, "another listening port must resolve to its own owner");
+Assert(LauncherPolicy.ListeningProcessId(netstat, 8766) is null, "an unused port must have no owner");
+Assert(
+    LauncherPolicy.ListeningProcessId("  TCP    [::1]:8765             [::]:0                 LISTENING       4242", 8765) == 4242,
+    "an IPv6 listener must also be recognized");
+Assert(LauncherPolicy.Tail("a\r\nb\r\nc\r\n", 2) == "b" + Environment.NewLine + "c", "tail must keep the last lines");
+Assert(LauncherPolicy.Tail("only", 5) == "only", "short logs must survive intact");
+Assert(LauncherPolicy.Tail(string.Empty, 3).Length == 0, "an empty log must stay empty");
+
 Console.WriteLine("T3 launcher LAN contracts passed");

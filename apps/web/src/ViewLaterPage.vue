@@ -399,8 +399,8 @@ async function removeAuthor(authorId: number): Promise<void> {
 
 <style scoped>
 .recent-page { display: grid; gap: 1rem; }
-.view-later-remove { position: absolute; top: 0.05rem; left: 0.05rem; z-index: 2; display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 50%; background: radial-gradient(circle, rgb(0 0 0 / 58%) 0 0.68rem, transparent 0.72rem); color: #fff; font: inherit; font-size: 0.9rem; line-height: 1; cursor: pointer; touch-action: manipulation; }
-.view-later-remove:hover { background: radial-gradient(circle, rgb(0 0 0 / 78%) 0 0.68rem, transparent 0.72rem); }
+.view-later-remove { position: absolute; top: 0.05rem; left: 0.05rem; z-index: 2; display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 50%; background: radial-gradient(circle, rgb(0 0 0 / calc(58% * var(--box-opacity, 1))) 0 0.68rem, transparent 0.72rem); color: #fff; font: inherit; font-size: 0.9rem; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.view-later-remove:hover { background: radial-gradient(circle, rgb(0 0 0 / calc(78% * var(--box-opacity, 1))) 0 0.68rem, transparent 0.72rem); }
 .recent-toolbar { display: flex; align-items: center; gap: 1rem; }
 .recent-toolbar h2 { margin: 0; flex: 1; }
 .recent-mode-switch { display: inline-flex; gap: 0.3rem; }

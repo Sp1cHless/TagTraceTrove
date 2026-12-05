@@ -195,17 +195,20 @@ function sha256Fallback(input: Uint8Array): Uint8Array {
   return output;
 }
 
-export async function verifyChecksum(snapshot: SyncSnapshot, expected: string): Promise<boolean> {
-  const { checksum, ...header } = snapshot.header;
-  void checksum;
-  const bytes = new TextEncoder().encode(JSON.stringify(header) + JSON.stringify(snapshot.payload));
+export async function snapshotTextHash(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
   const digest = globalThis.crypto?.subtle
     ? new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes))
     : sha256Fallback(bytes);
-  const hex = [...digest]
+  return [...digest]
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');
-  return hex === expected;
+}
+
+export async function verifyChecksum(snapshot: SyncSnapshot, expected: string): Promise<boolean> {
+  const { checksum, ...header } = snapshot.header;
+  void checksum;
+  return (await snapshotTextHash(JSON.stringify(header) + JSON.stringify(snapshot.payload))) === expected;
 }
 
 export interface ApplyOptions {

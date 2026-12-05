@@ -449,7 +449,8 @@ def main(argv: list[str] | None = None) -> int:
     # one work from it — turns "installed successfully, then imported nothing" into a refusal here
     # (plan §5-A.3). A network failure is advisory; a listing that reads no card is a data fault.
     if "--no-probe" not in arguments:
-        report = probe_draft(draft, pages[0][0], building="listing", target_kind=kind)
+        report = probe_draft(draft, pages[0][0], building="listing", target_kind=kind,
+                             learned_root=LEARNED_ROOT)
         print()
         for line in format_probe_report(report):
             print(line)

@@ -180,6 +180,10 @@ from any supported adapter (`hitomi.la`, `18comic.vip`, `hanime1.me`).
 - Source metadata is read **tolerantly** where a site simply has no value: an unknown `language` (`null` code and/or
   name, or the key omitted) imports as a work without a Language Facet value rather than as a malformed export.
 
+**Website selection review.** After the listing scan finishes, the import panel keeps checking for the review's
+selection. When the selection arrives, it starts one export for the chosen works and opens the regular preview.
+The generic exporter can read the saved work URLs directly. See [SiteProbe command chain](siteprobe.md#93-the-command-chain-user-visible-one-path).
+
 **Mapping prefill.** The mapping is prefilled automatically from the selected Entry type's shared layout (the layout
 created by template Entries of that type). Import type input is resolved against existing Gallery types with NFKC,
 trimming, and case-insensitive comparison, so selecting or typing `hentai` reuses the persisted `Hentai` type and its

@@ -45,6 +45,7 @@ const SOURCE_FILES = [
   'apps/web/package.json',
   'packages/shared/package.json',
   'pnpm-lock.yaml',
+  'release.json',
 ];
 
 /** The bundle's own entry point: its timestamp is when the front end was last built. */

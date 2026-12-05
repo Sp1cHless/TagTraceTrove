@@ -30,6 +30,7 @@ export * from './schemas/suggestions.js';
 export * from './schemas/source-maintenance.js';
 export * from './schemas/sync.js';
 export * from './schemas/sync-delta.js';
+export * from './schemas/snapshot-blocks.js';
 export { pendingWorkFileSchema } from './schemas/pending-work.js';
 export {
   importAuthorRatingSchema,

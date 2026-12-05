@@ -140,10 +140,13 @@ call. Evidence: `.hermes/artifacts/browser-compatibility-1.0.10.json`; focused t
 Native Java lives in `android/app/src/main/java/com/speechless666/t3/spike/`:
 
 - `MainActivity` — WebView host + sub-resource interception
-- `PinnedLanTransport` — pinned-TLS HTTP transport to the desktop
+- `PinnedLanTransport` — pinned-TLS HTTP transport to the desktop; the leaf
+  certificate pin is the identity, so hostname verification is deliberately not
+  performed and one certificate serves every remembered LAN address
 - `PairedTransportPlugin` — the JS↔native bridge for paired requests
 - `PairingState` — pairing/capability identity (`verify()` is itself a
-  `GET /api/sync/capabilities`)
+  `GET /api/sync/capabilities`) plus the ordered list of remembered LAN
+  endpoints; reads fall through on connect failures, writes confirm first
 - `PairingVault` — Android Keystore-backed credential storage
 - `PairingDiagnostics` — bounded local stage journal, separately persisted from authorization
 - `TrustedLanPairing` / `SecurePairing*` — pairing handshake
@@ -210,6 +213,9 @@ sync snapshot/journal contracts. Published package identity and hashes are in `s
   create entry point.
 - The drawer supports a close button, a mask, Escape and Browser Back;
   selecting a destination auto-closes the drawer and keeps the target page.
+- A local wallpaper and its transparency slider are available in Settings. Settings, collection
+  menus, the drawer, and the rounded top bar show aligned wallpaper while covering the page beneath.
+  Opening Settings or the drawer highlights the top bar border. See [Custom background](ui-design.md#25-custom-background).
 - The drawer must not merely stack the 18rem sidebar above the content.
 - Facet filters (Gallery/Author) collapse by default on mobile and open the full
   filter surface via a 44px `Show/Hide filters` control; filter combination
@@ -217,9 +223,9 @@ sync snapshot/journal contracts. Published package identity and hashes are in `s
 - Connected tabs and pagination scroll horizontally **within their own region**
   and never widen the page; the active tab must be auto-visible.
 - Shell uses `safe-area-inset-*` and `100dvh`.
-- Below 44rem, rows per page are **twice** the Settings rows value; desktop keeps
-  its original value. This two-times multiplier is preserved by the controlled
-  `PagedCardGrid`.
+- Phone work grids use **two columns**. Settings exposes rows per page. Paged grids at or below 44rem,
+  or in horizontal layout, use twice the configured row count.
+- The phone Home hero leads into recently viewed items and galleries. The ambient summary runs on desktop.
 - Checked viewports: **360 / 390 / 430 / 768 / 1280px**, landscape **844×390**,
   and a soft-keyboard approximation **390×420**; `document` width never exceeded
   `viewport`/`client` width in those checks.
@@ -229,6 +235,9 @@ sync snapshot/journal contracts. Published package identity and hashes are in `s
 ---
 
 ## 4. Touch interaction rules
+
+- Hold a work cover for 500 ms to preview it. Multiple covers turn every 2 seconds while held and return to their
+  initial order on release. A single cover shakes once. Swiping cancels the gesture and tapping opens the work.
 
 - **Do not treat HTML5 drag-and-drop as the mobile plan.** The unified model is
   tap: enter an explicit “arrange/move” selection mode → select the object →
@@ -377,11 +386,27 @@ recurrence can be captured immediately. No “restore last view” logic was add
 - Credentials are stored Keystore-encrypted; after a real process kill,
   force-stop or device restart the app still connects, and a corrupt private
   credential fails closed without clearing snapshot/Outbox.
-- Pinned TLS: replacing the server certificate at the same endpoint rejects the
-  old pin (no auto-trust of a new certificate); after replacement, a new QR is
-  required and old tokens/codes do not revive. HTTPS↔HTTP cross-origin redirects
-  are refused and `Authorization` is not forwarded; Source external links stay on
-  the system browser and are outside that authorization path.
+- Pinned TLS: the leaf certificate’s SHA-256 pin is the sole transport identity,
+  checked on every fresh connection and at the head of every pooled one.
+  Hostname verification is deliberately not performed, so one certificate serves
+  the desktop’s current private LAN addresses instead of only the address it was
+  minted for. Replacing the server certificate still rejects the old pin (no
+  auto-trust of a new certificate); after replacement, a new QR is required and
+  old tokens/codes do not revive. HTTPS↔HTTP cross-origin redirects are refused
+  and `Authorization` is not forwarded; Source external links stay on the system
+  browser and are outside that authorization path.
+- The pairing state remembers every LAN address this device has paired through,
+  most-recent-successful first (up to 16). Reads try them in order and fall
+  through only on a failed connection; a TLS or HTTP answer stops the search.
+  Writes confirm authority first, which also selects one address, and are never
+  replayed on another. A new network needs one QR scan; returning to a
+  remembered address needs none. A DHCP address change inside the same network
+  is still a new address, so a router DHCP reservation is recommended.
+- Settings → Connect to APP lists the desktop’s current private IPv4 addresses
+  for the QR: physical adapters first, virtual adapters (WSL/Hyper-V/VM/Docker)
+  labelled and never the default. Older builds that still verify the hostname
+  must be upgraded before they can pair at an address outside the original
+  certificate’s SAN.
 - Session revocation is explicit and reversible: revoking a device refuses its
   API/media/background writes while retaining its work and Blobs; re-pairing is
   an explicit action. Revoked records can be removed from the desktop
@@ -465,6 +490,39 @@ WebView/PluginCall/Keystore or force-stop behaviour.
   the two. APK SHA256
   `0dad307638715bd521d0123f3d610a0190f00cfd1847e5d2ca28e6831338104a`.
 
+- **1.1.4 / 118 (2026-12-03)** — formal-signed in-place upgrade from 1.1.3 /
+  117 on `com.speechless666.t3.spike` (same Release signer
+  `62916b23…fbb13`, non-debuggable); APK SHA256
+  `62a4c131cae0a424eec9b001b21512a26b5696cf1532ec117623cc5f1e174a2f`. The
+  vault migrated from one endpoint to the remembered list with the offline copy
+  preserved (6,361 works before pairing). Settings → Connect to APP listed
+  `WLAN 192.168.10.30` and `vEthernet (WSL) 172.26.0.1`; a QR for the WLAN
+  address claimed and verified (`AUTHORIZED`), and the app returned online
+  (6,364 works, offline banner gone). Device scope: returning to a previously
+  paired network without a new scan was not re-tested on the device; the
+  multi-endpoint fallback is covered by JVM tests.
+
+- **1.1.7 / 121 (2026-12-05)** — on a phone, a sustained touch on a multi-cover card
+  in Recently Viewed cycled through two cover orders, and releasing restored the original order.
+  APK SHA256 `0ad486b3786f8b82378677bbdfe25450f22e71e2d709672b5655ad17f7573dd3`.
+- **1.1.8 / 122 (2026-12-05)** — formal-signed USB in-place upgrade from 1.1.7 on
+  `com.speechless666.t3.spike` with no pending work, conflicts, or failures before installation.
+  The package check verified the Release signer, non-debuggable flag, frozen Web assets and published checksums.
+  On the phone, the gallery showed two columns and Settings exposed the row control. The navigation drawer
+  and Settings showed the wallpaper while covering the page, and opening either highlighted the rounded top bar.
+  The Entry and Author collection menus covered a test underlay at 100% transparency in the packaged UI at
+  390px and 1280px viewport widths against a temporary library.
+  APK SHA256 `8945bc9f27449139e4ba0461368040c826c75db31886c66022170b7a14fdd175`.
+  Windows ZIP SHA256 `bbbfe23772d540cb8903b9120b517488142cd4dcaf955d9e97c7b80fcf8045ee`.
+- **1.1.9 / 123 (2026-12-05)** — formal-signed USB in-place upgrade from 1.1.8 with zero pending work, conflicts,
+  and failures. Launch and drawer opening/closing were verified on the phone. A 390 × 844 browser check verified
+  that the wallpaper stayed aligned through the slide. APK SHA256
+  `1006d77bfe89eb916d67196244452ee1d05ab7dbe88627388f87c259440e5a47`. Windows ZIP SHA256
+  `791fc5dabd71d23ce629f6ac74b0ef46302b7fa1ca9851a0355ff65a414ab62a`.
+  A separate local USB build with the same version removed Home's rotating summary. On the phone,
+  the welcome title and recently viewed section were present, and the summary and its controls were absent.
+  The installed APK matched SHA256 `64de53344fb03dc45fa45622fac62fa96c2463f165ac1d999608880b50d1608d`.
+
 ### Formal 1.0 mobile acceptance (2026-10-13)
 
 The user confirmed that mobile acceptance for the formal 1.0 release is complete. Packaged release identity at that confirmation
@@ -502,7 +560,7 @@ build device evidence ticks a case.
 
 `spikes/001-android-webview-shell/RELEASE.md`:
 
-- Display name **T3**; versionName and versionCode come from root `release.json`, currently **1.0.14 / 114**;
+- Display name **T3**; versionName and versionCode come from root `release.json`;
   package name stays `com.speechless666.t3.spike` (an existing
   app identity, not the display name). Later updates must bump `versionCode` and
   use the same release private key.

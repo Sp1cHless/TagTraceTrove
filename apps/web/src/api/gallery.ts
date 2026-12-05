@@ -225,6 +225,7 @@ import {
   type ViewLaterState,
 } from '@t3/shared';
 import { syncDeltaRequestSchema, syncDeltaPageSchema, syncAckRequestSchema, syncAckResponseSchema, type SyncDeltaRequest, type SyncDeltaPage, type SyncAckRequest } from '@t3/shared';
+import { snapshotBlockRequestSchema, snapshotBlockResponseSchema, type SnapshotBlockRequest, type SnapshotBlockResponse } from '@t3/shared';
 import { ApiError, createApiClient, type ApiClient } from './client.js';
 import { normalizeTrustedLanHttpOrigin } from './trusted-lan-origin.mjs';
 
@@ -374,7 +375,7 @@ export interface GalleryApi {
   listGalleryTags(type?: string): Promise<EntryTagUsage[]>;
   createEntry(input: CreateEntryRequest): Promise<EntryRecordDto>;
   updateEntry(entryId: number, input: UpdateEntryRequest): Promise<EntryRecordDto>;
-  deleteEntry(entryId: number): Promise<void>;
+  deleteEntry(entryId: number, options?: { deferSync?: boolean }): Promise<void>;
   uploadEntryMedia(
     entryId: number,
     kind: 'cover' | 'preview',
@@ -453,7 +454,7 @@ export interface GalleryApi {
   getEntry(entryId: number): Promise<EntryDetailResponse>;
   listEntrySources(entryId: number): Promise<EntrySourceRecordDto[]>;
   listSourceLibrary(): Promise<SourceLibraryRecordDto[]>;
-  getSyncCapabilities(options?: { replay?: boolean }): Promise<SyncCapabilities>;
+  getSyncCapabilities(options?: { replay?: boolean; onResponse?: () => void }): Promise<SyncCapabilities>;
   getEntrySyncIdentity?(entryId: number): Promise<SyncEntryIdentity>;
   getAuthorSyncIdentity?(authorId: number): Promise<SyncEntryIdentity>;
   getEntryConversionContext?(entryId:number):Promise<import('@t3/shared').SyncEntryConversionContext>;
@@ -471,6 +472,7 @@ export interface GalleryApi {
   getNavigationCounts?(includeNsfw?: boolean): Promise<NavigationCounts>;
   fetchSyncSnapshot(options?: { media: 'none' | 'thumbnails' }): Promise<SyncSnapshot>;
   fetchSnapshotDelta?(request: SyncDeltaRequest): Promise<SyncDeltaPage>;
+  fetchSnapshotBlocks?(request: SnapshotBlockRequest): Promise<SnapshotBlockResponse>;
   ackSnapshotDelta?(request: SyncAckRequest): Promise<{ ackSeq: number }>;
   replaySyncOperation?(operation: SyncReplayRequest): Promise<SyncReplayResult>;
   uploadSyncMedia?(
@@ -1077,6 +1079,9 @@ export function createGalleryApi(
     },
     async fetchSnapshotDelta(request) {
       return syncDeltaPageSchema.parse(await client.request('sync/delta', {method:'POST',body:syncDeltaRequestSchema.parse(request)}));
+    },
+    async fetchSnapshotBlocks(request) {
+      return snapshotBlockResponseSchema.parse(await client.request('sync/blocks', { method: 'POST', body: snapshotBlockRequestSchema.parse(request) }));
     },
     async ackSnapshotDelta(request) {
       return syncAckResponseSchema.parse(await client.request('sync/ack', {method:'POST',body:syncAckRequestSchema.parse(request)}));

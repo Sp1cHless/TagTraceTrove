@@ -551,7 +551,11 @@ describe('AuthorPage', () => {
     expect(wrapper.findAll('[data-author-directory-id]').length).toBe(1);
   });
 
-  it('requests the page size the Author works grid can actually show', async () => {
+  it.each([
+    { view: 'desktop author', directory: false, headerPosition: 'relative', headerHeight: 80 },
+    { view: 'mobile author', directory: false, headerPosition: 'sticky', headerHeight: 56 },
+    { view: 'directory', directory: true, headerPosition: 'sticky', headerHeight: 56 },
+  ])('requests the fitted work page size and scrolls both directions in $view', async ({ directory, headerPosition, headerHeight }) => {
     const { api } = createAuthorApi();
     // 40 loose works: two screen-fitted pages of 30 + 10.
     const works = Array.from({ length: 40 }, (_, index) => ({
@@ -569,7 +573,7 @@ describe('AuthorPage', () => {
     }));
     const requestedPageSizes: number[] = [];
     api.queryEntryPage = vi.fn(async (input: Parameters<GalleryApi['queryEntryPage']>[0]) => {
-      if (input.looseForProducerId === undefined) {
+      if (input.looseForProducerId === undefined && input.producerDirectoryId === undefined) {
         return { items: [], total: 0, page: input.page, pageSize: input.pageSize };
       }
       requestedPageSizes.push(input.pageSize);
@@ -582,14 +586,58 @@ describe('AuthorPage', () => {
       };
     });
     const wrapper = await openAuthor(api);
+    if (directory) {
+      await wrapper.get('[data-author-directory-id="5"] [data-directory-open]').trigger('click');
+      await flushPromises();
+    }
+    const shell = document.createElement('div');
+    shell.className = 'gallery-app';
+    const header = document.createElement('header');
+    header.className = 'app-header';
+    header.style.position = headerPosition;
+    header.style.top = '0px';
+    shell.append(header, wrapper.element);
+    document.body.append(shell);
+    const headerRect = vi.spyOn(header, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 400, headerHeight));
+    const workSelector = directory ? '[data-directory-work-id]' : '[data-author-work-id]';
+    const sectionRect = directory ? null : vi.spyOn(wrapper.get('.author-works').element, 'getBoundingClientRect')
+      .mockImplementation(() => {
+        // The anchor must be measured after the new page has rendered.
+        expect(wrapper.findAll(workSelector)).toHaveLength(10);
+        return new DOMRect(0, -600, 400, 900);
+      });
+    const scrollY = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(1800);
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    scrollTo.mockClear();
 
     // 30 = 6 columns × 5 rows, not a fixed 26.
     expect(requestedPageSizes).toContain(30);
-    expect(wrapper.findAll('[data-author-work-id]').length).toBe(30);
+    expect(wrapper.findAll(workSelector).length).toBe(30);
 
-    await wrapper.get('[data-testid="author-next-page"]').trigger('click');
+    await wrapper.get('.pagination button:last-child').trigger('click');
     await flushPromises();
-    expect(wrapper.findAll('[data-author-work-id]').length).toBe(10);
+    expect(wrapper.findAll(workSelector).length).toBe(10);
+    const headerInset = headerPosition === 'sticky' ? headerHeight : 0;
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: directory ? 0 : 1200 - headerInset - 12, left: 0, behavior: 'auto' });
+
+    // A changed information-board height must be measured again on Previous.
+    sectionRect?.mockImplementation(() => {
+      expect(wrapper.findAll(workSelector)).toHaveLength(30);
+      return new DOMRect(0, 250, 400, 2000);
+    });
+    scrollY.mockReturnValue(1250);
+    scrollTo.mockClear();
+    await wrapper.get('.pagination button:first-child').trigger('click');
+    await flushPromises();
+    expect(wrapper.findAll(workSelector).length).toBe(30);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: directory ? 0 : 1500 - headerInset - 12, left: 0, behavior: 'auto' });
+    sectionRect?.mockRestore();
+    headerRect.mockRestore();
+    scrollY.mockRestore();
+    scrollTo.mockRestore();
+    wrapper.unmount();
+    shell.remove();
   });
 
   it('renders loose Author works with the shared Gallery cover and Preview stack', async () => {

@@ -49,7 +49,7 @@ export function entryStackLayerStyle(index: number, count: number): Record<strin
     maxWidth: '82%',
     objectFit: 'contain',
     background: 'transparent',
-    transform: 'rotateY(30deg)',
+    transform: 'rotateY(var(--entry-stack-angle, 30deg))',
     transformOrigin: '50% 50%',
     backfaceVisibility: 'hidden',
     zIndex: String(visibleCount - layerIndex),

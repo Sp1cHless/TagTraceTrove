@@ -823,7 +823,7 @@ function onBarPointerDown(event: PointerEvent): void {
   padding: 0.35rem 0.55rem;
   border-radius: 0.5rem;
   color: #a12626;
-  background: color-mix(in srgb, #a12626 10%, transparent);
+  background: rgb(161 38 38 / calc(10% * var(--box-opacity, 1)));
   font-size: 0.8rem;
 }
 

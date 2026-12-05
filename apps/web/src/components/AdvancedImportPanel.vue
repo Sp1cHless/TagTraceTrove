@@ -343,6 +343,12 @@ function startPolling(id: string, startedAt = Date.now()): void {
         return;
       }
       stopTimers();
+      // Scanning is done before the person finishes choosing. Keep watching that
+      // completed review until Export returns its selection, not just once.
+      if (job.status === 'done' && awaitingSelection.value && reviewHtml.value && !job.selection) {
+        pollTimer = setTimeout(() => void tick(), 2500);
+        return;
+      }
       if (job.selection && awaitingSelection.value) {
         awaitingSelection.value = false;
         await start({ selection: job.selection });
@@ -846,7 +852,15 @@ onBeforeUnmount(stopPolling);
 </template>
 
 <style scoped>
-.advanced-import { display: flex; flex-direction: column; gap: 0.6rem; }
+.advanced-import {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+  /* Task URLs and export paths must wrap without widening the parent grid. */
+  overflow-wrap: anywhere;
+}
 .advanced-import__found { margin: 0; font-weight: 600; }
 .advanced-import__kinds { display: flex; flex-direction: column; gap: 0.4rem; }
 .advanced-import__kind {

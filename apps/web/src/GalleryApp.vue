@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue';
 import { DEFAULT_CONTENT_KINDS, multiAuthorProducerName } from '@t3/shared';
+import { version as releaseVersion } from '../../../release.json';
 import type { GalleryApi, GalleryAuthorSummary, GalleryEntrySummary } from './api/gallery.js';
 import {
   type AuthorDetailResponse,
@@ -42,16 +43,18 @@ import {
   viewLaterIds,
 } from './stores/preferences.js';
 import SearchPage from './SearchPage.vue';
-import { entryCardMediaRef, entryStackLayerStyle, entryStackLayers } from './entry-media-stack.js';
 import { touchOnlyDevice } from './touch.js';
-import { accent, accentPresets, accentSwatchColors, rowsPerPage, rowsPerPageOptions, showNsfw } from './stores/preferences.js';
+import { usesFixedCardColumns } from './card-grid-layout.js';
+import { accent, accentPresets, accentSwatchColors, cardColumns, cardColumnOptions, rowsPerPage, rowsPerPageOptions, showNsfw } from './stores/preferences.js';
+import { useWallpaper, wallpaperViewportKey } from './stores/wallpaper.js';
+import WallpaperBackdrop from './components/WallpaperBackdrop.vue';
 import type { NavigationCounts } from '@t3/shared';
 import type { GalleryCardLayout } from '@t3/shared';
 import { useArmableAction } from './armable.js';
 import FacetFilterBar, { type GalleryFacetFilters } from './components/FacetFilterBar.vue';
 import SuggestionInput from './components/SuggestionInput.vue';
 import AppIcon from './components/AppIcon.vue';
-import CardCoverFallback from './components/CardCoverFallback.vue';
+import EntryCardCover from './components/EntryCardCover.vue';
 import IconButton from './components/IconButton.vue';
 import LazyCardImage from './components/LazyCardImage.vue';
 import PagedCardGrid from './components/PagedCardGrid.vue';
@@ -110,7 +113,7 @@ const props = defineProps<{
 const offlineStore = props.offlineStore ?? createMemorySnapshotStore();
 const offlineDiagnosticsOpen = ref(false);
 const offlineDiagnosticsText = ref('');
-const DIAGNOSTIC_BUILD = import.meta.env.VITE_T3_BUILD_ID ?? '1.0.0';
+const DIAGNOSTIC_BUILD = import.meta.env.VITE_T3_BUILD_ID ?? releaseVersion;
 // Milliseconds since WebView navigation, retained across later reconnects.
 const startupMilestones: { snapshotReadyAtMs: number | null; galleriesReadyAtMs: number | null } = {
   snapshotReadyAtMs: null,
@@ -474,6 +477,11 @@ const theme = ref<Theme>('light');
 const { armedKey, arm, disarm } = useArmableAction();
 const settingsOpen = ref(false);
 const settingsPanelRoot = ref<HTMLElement | null>(null);
+const fixedCardColumns = usesFixedCardColumns();
+const wallpaperInput = ref<HTMLInputElement | null>(null);
+const { wallpaperUrl, wallpaperTransparency, wallpaperBusy, wallpaperError, chooseWallpaper, removeWallpaper } = useWallpaper();
+const wallpaperLayerRoot = ref<HTMLElement | null>(null);
+provide(wallpaperViewportKey, wallpaperLayerRoot);
 /**
  * On a phone the Settings panel is a sheet over the page's own card, and it must
  * sit in exactly that card's box — the same left, right and top, so the width
@@ -532,6 +540,7 @@ function measureSettingsPanelBox(correct = false): void {
 function onSettingsViewportChange(): void {
   if (settingsOpen.value) measureSettingsPanelBox();
 }
+
 watch(settingsOpen, (open) => {
   // The `then` callback would receive the resolved value as its first argument,
   // which is the "correct the rendered offset" flag here.
@@ -563,7 +572,10 @@ const homePageRef = ref<{ reload: () => Promise<void> } | null>(null);
 const authorPageRef = ref<{
   goBack: () => void | Promise<void>;
   waitUntilReady: () => Promise<void>;
+  removeWork: (entryId: number) => void;
+  refreshAfterEntry: () => Promise<void>;
 } | null>(null);
+const authorPageKey = ref(0);
 const collectionsPageRef = ref<{ goBack: () => void | Promise<void> } | null>(null);
 const returnScrollPositions: number[] = [];
 let scrollRestoreGeneration = 0;
@@ -586,7 +598,7 @@ function scrollToTop(): void {
   window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
 }
 
-async function restorePreviousScroll(): Promise<void> {
+async function restorePreviousScroll(retryIfShort = true): Promise<void> {
   const top = returnScrollPositions.pop() ?? 0;
   const generation = ++scrollRestoreGeneration;
   await nextTick();
@@ -600,7 +612,7 @@ async function restorePreviousScroll(): Promise<void> {
     // Async list pages briefly render a short loading state. Retry until their
     // cards are back so the browser cannot clamp the requested position to 0.
     // Non-layout DOMs such as jsdom report a zero document rectangle.
-    if (hasLayout && pageHeight > 0 && maxScroll + 1 < top && attempts < 60) {
+    if (retryIfShort && hasLayout && pageHeight > 0 && maxScroll + 1 < top && attempts < 60) {
       attempts += 1;
       window.requestAnimationFrame(apply);
     }
@@ -797,6 +809,7 @@ const authorTarget = ref<AuthorLocation | null>(null);
 const authorReturnScrollPositions = ref<number[]>([]);
 const authorRestoreInitialScroll = ref(false);
 const entryOrigin = ref<EntryOrigin | null>(null);
+const authorEntryOpen = computed(() => activeEntry.value !== null && entryOrigin.value !== null && 'authorId' in entryOrigin.value);
 const tagResults = ref<TagResults | null>(null);
 const authorTagOrigin = ref<AuthorTagResults | null>(null);
 const nextTheme = computed<Theme>(() => (theme.value === 'light' ? 'dark' : 'light'));
@@ -1152,13 +1165,15 @@ const activeEntryInViewLater = computed(() => (
 async function toggleEntryCollectionMenu(): Promise<void> {
   entryCollectionMenuOpen.value = !entryCollectionMenuOpen.value;
   if (entryCollectionMenuOpen.value && activeEntry.value) {
+    const entry = activeEntry.value;
     try {
       const [collectionTree, memberIds] = await Promise.all([
         props.api.listCollections('entry'),
-        props.api.listCollectionsForEntry(activeEntry.value.id),
+        props.api.listCollectionsForEntry(entry.id),
       ]);
+      if (activeEntry.value?.id !== entry.id || !entryCollectionMenuOpen.value) return;
       entryCollectionOptions.value = flattenCollectionOptions(
-        collectionOptionsForGallery(collectionTree, activeEntry.value.type, memberIds),
+        collectionOptionsForGallery(collectionTree, entry.type, memberIds),
       );
       entryCollectionIds.value = memberIds;
     } catch {
@@ -1487,24 +1502,26 @@ async function confirmRatingDelete(): Promise<void> {
   }
 }
 
-let deletingEntryId: number | null = null;
+const deletingEntryId = ref<number | null>(null);
 let entryDetailRequestSeq = 0;
 async function deleteActiveEntry(): Promise<void> {
   const deletedEntry = activeEntry.value;
-  if (!deletedEntry || deletingEntryId !== null) return;
+  if (!deletedEntry || deletingEntryId.value !== null) return;
   if (!arm('delete-entry')) return;
   disarm('delete-entry');
   error.value = null;
-  deletingEntryId = deletedEntry.id;
+  deletingEntryId.value = deletedEntry.id;
   // A detail read started before deletion cannot restore the deleted card or report its 404.
   entryDetailRequestSeq += 1;
   try {
-    await props.api.deleteEntry(deletedEntry.id);
+    await props.api.deleteEntry(deletedEntry.id, { deferSync: true });
 
     // Preserve the same parent context as the detail Back action. Re-selecting
     // `activeType` here is wrong for Author/Search origins because those detail
     // flows keep a backing Gallery loaded while the Entry is open.
+    galleryEntriesRequestSeq += 1;
     entries.value = entries.value.filter((entry) => entry.id !== deletedEntry.id);
+    if (activeEntry.value?.id !== deletedEntry.id) return;
     if (entryOrigin.value && 'tagResults' in entryOrigin.value) {
       const origin = entryOrigin.value.tagResults;
       const remaining = origin.entries.filter((entry) => entry.id !== deletedEntry.id);
@@ -1526,24 +1543,28 @@ async function deleteActiveEntry(): Promise<void> {
     const returnsToGallery = entryOrigin.value === null
       && returnView.value === null
       && activeType.value !== null;
-    const refreshes: Array<Promise<unknown>> = [refreshGalleries(), refreshAuthors()];
+    const returnsToAuthor = authorEntryOpen.value;
+    if (returnsToAuthor) authorPageRef.value?.removeWork(deletedEntry.id);
+    const closing = closeEntry(true);
+    const navigationSeq = galleryNavigationSeq;
+    const detailSeq = entryDetailRequestSeq;
+    const refreshes: Array<Promise<unknown>> = [closing];
+    if (!returnsToAuthor) refreshes.push(refreshGalleries(), refreshAuthors());
     // Gallery is the only parent whose card list remains mounted behind the
     // detail. Reload it in place; all secondary pages remount and reload in
     // closeEntry/restoreReturnView.
     if (returnsToGallery) refreshes.push(loadGalleryEntries());
-    const refreshResults = await Promise.allSettled(refreshes);
-
-    await closeEntry();
-    const refreshFailure = refreshResults.find((result) => result.status === 'rejected');
-    if (refreshFailure?.status === 'rejected') {
-      error.value = refreshFailure.reason instanceof Error
-        ? refreshFailure.reason.message
-        : t('error.loadEntries');
-    }
+    void Promise.allSettled(refreshes).then(results => {
+      if (navigationSeq !== galleryNavigationSeq || detailSeq !== entryDetailRequestSeq) return;
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure?.status === 'rejected') {
+        error.value = failure.reason instanceof Error ? failure.reason.message : t('error.loadEntries');
+      }
+    });
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('error.deleteEntry');
   } finally {
-    deletingEntryId = null;
+    deletingEntryId.value = null;
   }
 }
 // Layout template: rebuild this type's shared Section/Facet structure from
@@ -1987,6 +2008,7 @@ function showRecentView(preserveScrollHistory: boolean | Event = false): void {
 }
 
 function showAuthors(): void {
+  if (authorEntryOpen.value) authorPageKey.value += 1;
   leaveAllViews();
   authorView.value = true;
 }
@@ -1999,46 +2021,41 @@ async function openEntryFromAuthor(payload: {
   directoryName: string | null;
   returnScrollPositions: number[];
 }): Promise<void> {
-  authorReturnScrollPositions.value = [...payload.returnScrollPositions];
-  rememberReturnScroll();
-  // Load the detail BEFORE switching views: clearing the author view first
-  // rendered the gallery grid for as long as the fetches took. If the load
-  // fails, the author page stays up with the error banner.
-  await openEntry(payload.work.id);
-  if (!activeEntry.value) {
-    discardReturnScroll();
-    return;
-  }
-  try {
-    await selectGallery(payload.work.type, true, true);
-  } catch {
-    // The entry is already on screen; a stale backing gallery is harmless —
-    // picking a gallery in the sidebar refetches it anyway.
-  }
-  entryOrigin.value = {
+  const navigation = ++galleryNavigationSeq;
+  pendingGalleryType.value = null;
+  const location = {
     authorId: payload.authorId,
     authorName: payload.authorName,
     directoryId: payload.directoryId,
     directoryName: payload.directoryName,
   };
+  // Keep the source visible until the primary detail read is ready.
+  const opened = await openEntry(payload.work.id, () => navigation === galleryNavigationSeq && authorView.value);
+  if (!opened || navigation !== galleryNavigationSeq) return;
+  scrollRestoreGeneration += 1;
+  rememberReturnScroll();
+  authorReturnScrollPositions.value = [...payload.returnScrollPositions];
+  authorTarget.value = location;
+  entryOrigin.value = location;
+  authorView.value = false;
+  activeType.value = null;
+  editingEntry.value = false;
+  resetLayoutEditors();
   await scrollCurrentViewToTop();
 }
 
-async function openEntry(entryId: number): Promise<void> {
-  if (entryId === deletingEntryId) return;
+async function openEntry(entryId: number, stillOpening = () => true): Promise<boolean> {
+  if (entryId === deletingEntryId.value) return false;
   const requestSeq = ++entryDetailRequestSeq;
   error.value = null;
   try {
-    const [detail, collectionOptions, memberIds] = await Promise.all([
-      props.api.getEntry(entryId),
-      props.api.listCollections('entry'),
-      props.api.listCollectionsForEntry(entryId),
-    ]);
-    if (requestSeq !== entryDetailRequestSeq || entryId === deletingEntryId) return;
-    entryCollectionOptions.value = flattenCollectionOptions(
-      collectionOptionsForGallery(collectionOptions, detail.type, memberIds),
-    );
-    entryCollectionIds.value = memberIds;
+    const detail = await props.api.getEntry(entryId);
+    if (requestSeq !== entryDetailRequestSeq || entryId === deletingEntryId.value || !stillOpening()) return false;
+    if (activeEntry.value?.id !== entryId) {
+      entryCollectionMenuOpen.value = false;
+      entryCollectionOptions.value = [];
+      entryCollectionIds.value = [];
+    }
     activeEntry.value = detail;
     // The backing grid survives detail navigation. Keep its media selection
     // aligned with the detail projection, including local edits before sync.
@@ -2054,9 +2071,12 @@ async function openEntry(entryId: number): Promise<void> {
       entryOrigin.value = { tagResults: { ...entryOrigin.value.tagResults,
         entries: refreshMedia(entryOrigin.value.tagResults.entries) } };
     }
+    return true;
   } catch (cause) {
-    if (requestSeq !== entryDetailRequestSeq || entryId === deletingEntryId) return;
-    error.value = cause instanceof Error ? cause.message : t('error.loadEntry');
+    if (requestSeq === entryDetailRequestSeq && entryId !== deletingEntryId.value && stillOpening()) {
+      error.value = cause instanceof Error ? cause.message : t('error.loadEntry');
+    }
+    return false;
   }
 }
 
@@ -2157,7 +2177,7 @@ async function discardBlockedOfflineEdits(): Promise<void> {
   }
 }
 
-async function closeEntry(): Promise<void> {
+async function closeEntry(deleted = false): Promise<void> {
   galleryNavigationSeq += 1;
   pendingGalleryType.value = null;
   entryDetailRequestSeq += 1;
@@ -2184,6 +2204,7 @@ async function closeEntry(): Promise<void> {
       await restorePreviousScroll();
       return;
     }
+    const retainedAuthorPage = authorPageRef.value !== null;
     authorRestoreInitialScroll.value = true;
     authorTarget.value = entryOrigin.value;
     entryOrigin.value = null;
@@ -2192,9 +2213,12 @@ async function closeEntry(): Promise<void> {
     authorView.value = true;
     editingEntry.value = false;
     resetLayoutEditors();
-    await nextTick();
-    await authorPageRef.value?.waitUntilReady();
-    await restorePreviousScroll();
+    if (!retainedAuthorPage) {
+      await nextTick();
+      await authorPageRef.value?.waitUntilReady();
+    }
+    await restorePreviousScroll(!retainedAuthorPage);
+    if (!deleted && authorView.value) void authorPageRef.value?.refreshAfterEntry();
     return;
   }
   activeEntry.value = null;
@@ -2360,6 +2384,7 @@ async function closeTagResults(): Promise<void> {
 function openAuthorFromEntry(authorId: number): void {
   const author = activeEntry.value?.producers.find((producer) => producer.id === authorId);
   if (!author) return;
+  if (authorEntryOpen.value) authorPageKey.value += 1;
   authorTarget.value = {
     authorId,
     authorName: author.name,
@@ -3077,8 +3102,8 @@ async function initialize(): Promise<void> {
  * is null whenever Home is not the visible page, so this costs nothing there.
  */
 async function reloadVisibleSurfaces(): Promise<void> {
-  await initialize();
-  const refreshes: Array<Promise<unknown>> = [];
+  const refreshes: Array<Promise<unknown>> = [initialize()];
+  if (authorView.value && authorPageRef.value) refreshes.push(authorPageRef.value.refreshAfterEntry());
   if (activeType.value !== null) refreshes.push(loadGalleryEntries());
   if (activeEntry.value !== null) refreshes.push(reloadActiveEntry());
   if (homePageRef.value !== null) refreshes.push(Promise.resolve(homePageRef.value.reload()));
@@ -3088,27 +3113,30 @@ async function reloadVisibleSurfaces(): Promise<void> {
 // A successful capability probe can arrive without a Wi-Fi event. Refresh
 // visible data after either transition; never keep an empty online projection
 // pinned over an installed offline copy (or vice versa).
-watch(() => props.offlineState?.mode, (next, previous) => {
-  if (!startupComplete || next === previous || next === undefined) return;
-  void reloadVisibleSurfaces();
-});
-watch(() => props.offlineState?.offlineCopyRevision, (next, previous) => {
-  if (startupComplete && next && next !== previous) void reloadVisibleSurfaces();
+watch(() => [
+  props.offlineState?.mode,
+  props.offlineState?.offlineCopyRevision,
+  props.offlineState?.lastReplaySnapshotSeq,
+] as const, ([mode, copy, replay], [previousMode, previousCopy, previousReplay]) => {
+  if (!startupComplete) return;
+  const replayed = replay != null && replay !== previousReplay;
+  if (replayed && authorTarget.value) {
+    const author = authorTarget.value;
+    const reconciled = props.offlineState?.reconciledAuthorIds?.[String(author.authorId)];
+    if (reconciled !== undefined) {
+      authorTarget.value = { ...author, authorId: reconciled };
+      if (authorView.value) authorPageKey.value += 1;
+    }
+  }
+  if (replayed || (mode !== undefined && mode !== previousMode) || (copy && copy !== previousCopy)) {
+    void reloadVisibleSurfaces();
+  }
 });
 
-watch(() => props.offlineState?.lastReplaySnapshotSeq, (next, previous) => {
-  if (!startupComplete || next === undefined || next === null || next === previous) return;
-  const author = authorTarget.value;
-  if (author !== null) {
-    const reconciled = props.offlineState?.reconciledAuthorIds?.[String(author.authorId)];
-    if (reconciled !== undefined) authorTarget.value = { ...author, authorId: reconciled };
-  }
-  void initialize().then(async () => {
-    const refreshes: Array<Promise<unknown>> = [];
-    if (activeType.value !== null) refreshes.push(loadGalleryEntries());
-    if (activeEntry.value !== null) refreshes.push(reloadActiveEntry());
-    await Promise.allSettled(refreshes);
-  });
+const onlineBackgroundSync = computed(() => {
+  const state = props.offlineState;
+  return state?.mode === 'online' && !state.connectionPhase && !state.lastAutomaticSyncError
+    && !(state.conflictCount ?? 0) && !(state.failedCount ?? 0);
 });
 
 let entryCreateAttemptUid: string | undefined;
@@ -3683,8 +3711,16 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="gallery-app" :data-theme="theme" :data-accent="accent">
-    <header class="app-header">
+  <div
+    class="gallery-app"
+    :class="{ 'has-wallpaper': wallpaperUrl !== null, 'fixed-card-columns': fixedCardColumns }"
+    :style="wallpaperUrl ? { '--wallpaper-image': `url('${wallpaperUrl}')`, '--box-opacity': (100 - wallpaperTransparency) / 100 } : undefined"
+    :data-theme="theme"
+    :data-accent="accent"
+  >
+    <div v-if="wallpaperUrl" ref="wallpaperLayerRoot" class="app-wallpaper" aria-hidden="true" />
+    <header class="app-header" :class="{ 'is-highlighted': settingsOpen || mobileNavigationOpen }">
+      <WallpaperBackdrop v-if="fixedCardColumns" class="mobile-header-wallpaper" />
       <div class="header-brand">
         <IconButton
           class="mobile-navigation-toggle"
@@ -3731,56 +3767,92 @@ onUnmounted(() => {
           @click="toggleSettings"
         />
         <section v-if="settingsOpen" ref="settingsPanelRoot" data-testid="settings-panel" class="settings-panel" :style="settingsPanelStyle">
-          <h2>{{ t('settings.title') }}</h2>
-          <label class="checkbox-label" data-testid="show-nsfw-toggle">
-            <input v-model="showNsfw" type="checkbox">
-            {{ t('settings.showNsfw') }}
-          </label>
-          <label>
-            {{ t('settings.language') }}
-            <select data-testid="language-select" :value="locale" @change="selectLocale">
-              <option value="en">{{ t('settings.english') }}</option>
-              <option value="zh-CN">{{ t('settings.chinese') }}</option>
-            </select>
-          </label>
-          <label>
-            {{ t('settings.rowsPerPage') }}
-            <select data-testid="rows-per-page-select" v-model.number="rowsPerPage">
-              <option v-for="option in rowsPerPageOptions" :key="option" :value="option">
-                {{ t('settings.rowsPerPageValue', { count: option }) }}
-              </option>
-            </select>
-          </label>
-          <label>
-            {{ t('settings.accent') }}
-            <span class="accent-row" role="radiogroup" :aria-label="t('settings.accent')">
-              <button
-                v-for="preset in accentPresets"
-                :key="preset"
-                type="button"
-                class="accent-swatch"
-                :class="{ 'accent-swatch-active': accent === preset }"
-                :data-testid="`accent-${preset}`"
-                :aria-pressed="accent === preset"
-                :aria-label="t(`settings.accent.${preset}`)"
-                :title="t(`settings.accent.${preset}`)"
-                :style="{ background: accentSwatchColors[preset] }"
-                @click="accent = preset"
-              />
-            </span>
-          </label>
-          <!-- The mobile connection is a quick setting; the offline copy is not
-               (it lives on the Advanced function page). -->
-          <SecurePairingSettings />
-          <button
-            data-testid="advanced-entry"
-            class="advanced-entry"
-            type="button"
-            @click="openAdvanced"
-          >
-            <span>{{ t('settings.advanced') }}</span>
-            <small>{{ t('settings.advancedHint') }}</small>
-          </button>
+          <WallpaperBackdrop :placement="settingsPanelStyle" />
+          <div class="settings-panel-body">
+            <h2>{{ t('settings.title') }}</h2>
+            <label class="checkbox-label" data-testid="show-nsfw-toggle">
+              <input v-model="showNsfw" type="checkbox">
+              {{ t('settings.showNsfw') }}
+            </label>
+            <label>
+              {{ t('settings.language') }}
+              <select data-testid="language-select" :value="locale" @change="selectLocale">
+                <option value="en">{{ t('settings.english') }}</option>
+                <option value="zh-CN">{{ t('settings.chinese') }}</option>
+              </select>
+            </label>
+            <label>
+              {{ t('settings.rowsPerPage') }}
+              <select data-testid="rows-per-page-select" v-model.number="rowsPerPage">
+                <option v-for="option in rowsPerPageOptions" :key="option" :value="option">
+                  {{ t('settings.rowsPerPageValue', { count: option }) }}
+                </option>
+              </select>
+            </label>
+            <label v-if="!fixedCardColumns">
+              {{ t('settings.cardColumns') }}
+              <select data-testid="card-columns-select" v-model.number="cardColumns">
+                <option v-for="option in cardColumnOptions" :key="option" :value="option">
+                  {{ t('settings.cardColumnsValue', { count: option }) }}
+                </option>
+              </select>
+            </label>
+            <label>
+              {{ t('settings.accent') }}
+              <span class="accent-row" role="radiogroup" :aria-label="t('settings.accent')">
+                <button
+                  v-for="preset in accentPresets"
+                  :key="preset"
+                  type="button"
+                  class="accent-swatch"
+                  :class="{ 'accent-swatch-active': accent === preset }"
+                  :data-testid="`accent-${preset}`"
+                  :aria-pressed="accent === preset"
+                  :aria-label="t(`settings.accent.${preset}`)"
+                  :title="t(`settings.accent.${preset}`)"
+                  :style="{ background: accentSwatchColors[preset] }"
+                  @click="accent = preset"
+                />
+              </span>
+            </label>
+            <fieldset class="wallpaper-settings" :aria-busy="wallpaperBusy">
+              <legend>{{ t('settings.wallpaper') }}</legend>
+              <input
+                ref="wallpaperInput"
+                data-testid="wallpaper-file"
+                type="file"
+                accept="image/*"
+                hidden
+                @change="chooseWallpaper"
+              >
+              <div class="wallpaper-actions">
+                <button type="button" class="secondary-button" :disabled="wallpaperBusy" @click="wallpaperInput?.click()">
+                  {{ t(wallpaperUrl ? 'settings.wallpaperReplace' : 'settings.wallpaperChoose') }}
+                </button>
+                <button v-if="wallpaperUrl" type="button" class="secondary-button" :disabled="wallpaperBusy" @click="removeWallpaper">
+                  {{ t('settings.wallpaperRemove') }}
+                </button>
+              </div>
+              <label v-if="wallpaperUrl" class="wallpaper-transparency">
+                <span>{{ t('settings.wallpaperTransparency') }}</span>
+                <span aria-hidden="true">{{ wallpaperTransparency }}%</span>
+                <input v-model.number="wallpaperTransparency" type="range" min="0" max="100" data-testid="wallpaper-transparency">
+              </label>
+              <p v-if="wallpaperError" class="error-message" role="alert">{{ t(wallpaperError) }}</p>
+            </fieldset>
+            <!-- The mobile connection is a quick setting; the offline copy is not
+                 (it lives on the Advanced function page). -->
+            <SecurePairingSettings />
+            <button
+              data-testid="advanced-entry"
+              class="advanced-entry"
+              type="button"
+              @click="openAdvanced"
+            >
+              <span>{{ t('settings.advanced') }}</span>
+              <small>{{ t('settings.advancedHint') }}</small>
+            </button>
+          </div>
         </section>
       </div>
     </header>
@@ -3794,10 +3866,12 @@ onUnmounted(() => {
         || (props.offlineState?.conflictCount ?? 0) > 0
         || (props.offlineState?.failedCount ?? 0) > 0"
       class="offline-mode-banner"
+      :class="{ 'offline-background-progress': onlineBackgroundSync }"
       data-testid="offline-mode-banner"
       role="status"
     >
-      <span v-if="props.offlineState?.automaticSyncPhase" data-testid="offline-auto-sync-status">
+      <span v-if="onlineBackgroundSync && props.offlineState?.automaticSyncPhase" data-testid="offline-auto-sync-status">{{ t('offline.backgroundSyncing') }}</span>
+      <span v-else-if="props.offlineState?.automaticSyncPhase" data-testid="offline-auto-sync-status">
         {{ t(props.offlineState.automaticSyncPhase === 'syncing' ? 'offline.autoSyncing' : 'offline.autoUpdating') }}
       </span>
       <span v-else-if="props.offlineState?.lastAutomaticSyncError" data-testid="offline-auto-sync-error">{{ t('offline.autoSyncError') }}</span>
@@ -3812,7 +3886,7 @@ onUnmounted(() => {
       <span v-if="(props.offlineState?.failedCount ?? 0) > 0" data-testid="offline-failed-count">
         {{ t('offline.failedBanner', { count: props.offlineState?.failedCount ?? 0 }) }}
       </span>
-      <span v-if="(props.offlineState?.pendingCount ?? 0) > 0" data-testid="offline-pending-count">
+      <span v-if="(props.offlineState?.pendingCount ?? 0) > 0 && (!onlineBackgroundSync || !props.offlineState?.automaticSyncPhase)" data-testid="offline-pending-count">
         {{ t('offline.pendingBanner', { count: props.offlineState?.pendingCount ?? 0 }) }}
       </span>
     </div>
@@ -3832,6 +3906,7 @@ onUnmounted(() => {
         :class="{ 'sidebar-open': mobileNavigationOpen }"
         data-testid="app-sidebar"
       >
+        <WallpaperBackdrop class="sidebar-wallpaper" css-aligned />
         <div class="sidebar-mobile-header">
           <strong>{{ t('navigation.title') }}</strong>
           <IconButton
@@ -4014,7 +4089,32 @@ onUnmounted(() => {
         {{ t('media.retryForEntry', { id: pendingEntryMedia.entryId }) }}
       </button>
       <p v-if="error && !nativePairingRequired" class="error-message" role="alert">{{ error }}</p>
-        <section v-if="nativePairingRequired && !advancedView" class="pairing-gate" data-testid="pairing-gate">
+        <AuthorPage
+          v-if="!nativePairingRequired && (authorView || authorEntryOpen)"
+          v-show="authorView"
+          :key="authorPageKey"
+          ref="authorPageRef"
+          :api="api"
+          :authors="authors"
+          :initial-author-id="authorTarget?.authorId ?? null"
+          :initial-directory-id="authorTarget?.directoryId ?? null"
+          :initial-return-scroll-positions="authorReturnScrollPositions"
+          :restore-initial-scroll="authorRestoreInitialScroll"
+          :back-label="authorTagOrigin
+            ? t('entry.back', { type: authorTagOrigin.tagName })
+            : authorSearchOrigin !== null
+              ? t('entry.back', { type: t('search.title') })
+              : returnView === 'viewLater'
+                ? t('entry.back', { type: t('viewLater.title') })
+                : null"
+          @open-entry="openEntryFromAuthor"
+          @open-tag="openAuthorTag"
+          @back="restoreAuthorTagResults"
+          @authors-changed="refreshAuthors"
+          @works-changed="refreshWorksAndAuthors"
+        />
+        <template v-if="authorView && !nativePairingRequired" />
+        <section v-else-if="nativePairingRequired && !advancedView" class="pairing-gate" data-testid="pairing-gate">
           <h2>{{ t('pairing.gateTitle') }}</h2>
           <p class="muted">{{ t('pairing.gateBody') }}</p>
           <ol>
@@ -4119,24 +4219,11 @@ onUnmounted(() => {
                 :data-tag-entry-id="entry.id"
                 @click="openTagEntry(entry)"
               >
-                <div class="entry-stack">
-                  <LazyCardImage
-                    v-for="(ref, stackIndex) in entryStackLayers(entry)"
-                    :key="`${ref}-${stackIndex}`"
-                    class="entry-stack-image"
-                    :style="entryStackLayerStyle(stackIndex, entryStackLayers(entry).length)"
-                    :src="api.assetUrl(entryCardMediaRef(ref))"
-                    :alt="entry.title"
-                    loading="lazy"
-                    decoding="async"
-                  />
-                  <span v-if="entryStackLayers(entry).length === 0" class="entry-placeholder t3-library-text" aria-hidden="true">
-                    <CardCoverFallback :title="entry.title" :text="entry.coverText" />
-                  </span>
+                <EntryCardCover :api="api" :entry="entry">
                   <span v-if="entry.likeCount > 0" class="entry-like-badge" data-testid="entry-like-badge">
                     👍 {{ entry.likeCount }}
                   </span>
-                </div>
+                </EntryCardCover>
                 <span class="entry-meta"><strong class="t3-library-text">{{ entry.title }}</strong><small>{{ entry.type }}</small></span>
               </button>
             </article>
@@ -4259,19 +4346,7 @@ onUnmounted(() => {
                 :data-entry-id="entry.id"
                 @click="openEntryFromBatchReview(entry.id)"
               >
-                <div class="entry-stack">
-                  <span v-if="(entry.coverRef || entry.previewRef) === null" class="entry-placeholder t3-library-text" aria-hidden="true">
-                    <CardCoverFallback :title="entry.title" :text="entry.coverText" />
-                  </span>
-                  <LazyCardImage
-                    v-else
-                    class="entry-stack-image"
-                    :src="api.assetUrl(entryCardMediaRef(entry.coverRef ?? entry.previewRef ?? ''))"
-                    :alt="entry.title"
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </div>
+                <EntryCardCover :api="api" :entry="entry" />
                 <span class="entry-meta">
                   <strong class="t3-library-text">{{ entry.title }}</strong>
                   <small>{{ entry.type }}</small>
@@ -4287,28 +4362,6 @@ onUnmounted(() => {
             </article>
           </PagedCardGrid>
         </section>
-        <AuthorPage
-          v-else-if="authorView"
-          ref="authorPageRef"
-          :api="api"
-          :authors="authors"
-          :initial-author-id="authorTarget?.authorId ?? null"
-          :initial-directory-id="authorTarget?.directoryId ?? null"
-          :initial-return-scroll-positions="authorReturnScrollPositions"
-          :restore-initial-scroll="authorRestoreInitialScroll"
-          :back-label="authorTagOrigin
-            ? t('entry.back', { type: authorTagOrigin.tagName })
-            : authorSearchOrigin !== null
-              ? t('entry.back', { type: t('search.title') })
-              : returnView === 'viewLater'
-                ? t('entry.back', { type: t('viewLater.title') })
-                : null"
-          @open-entry="openEntryFromAuthor"
-          @open-tag="openAuthorTag"
-          @back="restoreAuthorTagResults"
-          @authors-changed="refreshAuthors"
-          @works-changed="refreshWorksAndAuthors"
-        />
         <article
           v-else-if="activeEntry"
           data-testid="entry-detail"
@@ -4316,7 +4369,7 @@ onUnmounted(() => {
           :data-edit-mode="String(editingEntry)"
         >
           <div class="detail-toolbar">
-            <button data-testid="entry-back" class="back-button" type="button" @click="closeEntry">
+            <button data-testid="entry-back" class="back-button" type="button" @click="closeEntry()">
               {{ t('entry.back', { type: entryBackTarget }) }}
             </button>
             <div class="detail-toolbar-actions" data-testid="detail-actions">
@@ -4366,10 +4419,12 @@ onUnmounted(() => {
                   data-testid="delete-entry"
                   class="secondary-button danger-button"
                   :class="{ 'armable-armed': armedKey === 'delete-entry' }"
+                  :disabled="deletingEntryId !== null"
+                  :aria-busy="deletingEntryId === activeEntry.id"
                   type="button"
                   @click="deleteActiveEntry"
                 >
-                  {{ armedKey === 'delete-entry' ? t('entry.deleteConfirmShort') : t('entry.delete') }}
+                  {{ deletingEntryId === activeEntry.id ? t('entry.deleting') : armedKey === 'delete-entry' ? t('entry.deleteConfirmShort') : t('entry.delete') }}
                 </button>
               </template>
               <IconButton
@@ -4409,24 +4464,27 @@ onUnmounted(() => {
                   :style="entryCollectionMenuStyle"
                   role="menu"
                 >
-                  <p v-if="entryCollectionOptions.length === 0" class="muted">
-                    {{ t('collections.empty') }}
-                  </p>
-                  <button
-                    v-for="collection in entryCollectionOptions"
-                    :key="collection.id"
-                    type="button"
-                    role="menuitemcheckbox"
-                    class="add-to-collection-option t3-library-text"
-                    :class="{ 'is-member': entryCollectionIds.includes(collection.id) }"
-                    :aria-checked="entryCollectionIds.includes(collection.id)"
-                    :title="entryCollectionIds.includes(collection.id)
-                      ? t('collections.leaveHint')
-                      : t('collections.joinHint')"
-                    @click="toggleEntryCollection(collection)"
-                  >
-                    {{ entryCollectionIds.includes(collection.id) ? '✓ ' : '' }}{{ collection.title }}
-                  </button>
+                  <WallpaperBackdrop :placement="entryCollectionMenuStyle" />
+                  <div class="add-to-collection-menu-body" role="presentation">
+                    <p v-if="entryCollectionOptions.length === 0" class="muted">
+                      {{ t('collections.empty') }}
+                    </p>
+                    <button
+                      v-for="collection in entryCollectionOptions"
+                      :key="collection.id"
+                      type="button"
+                      role="menuitemcheckbox"
+                      class="add-to-collection-option t3-library-text"
+                      :class="{ 'is-member': entryCollectionIds.includes(collection.id) }"
+                      :aria-checked="entryCollectionIds.includes(collection.id)"
+                      :title="entryCollectionIds.includes(collection.id)
+                        ? t('collections.leaveHint')
+                        : t('collections.joinHint')"
+                      @click="toggleEntryCollection(collection)"
+                    >
+                      {{ entryCollectionIds.includes(collection.id) ? '✓ ' : '' }}{{ collection.title }}
+                    </button>
+                  </div>
                 </div>
               </div>
               <IconButton
@@ -5239,25 +5297,26 @@ onUnmounted(() => {
                 class="content-editor"
                 @submit.prevent="saveContentEdit(content.id)"
               >
-                <label>
-                  {{ t('content.label') }}
+                <label class="content-editor-field">
+                  <span class="field-label">{{ t('content.label') }}</span>
                   <input
                     v-model="editingContentType"
+                    class="secondary-input"
                     name="contentType"
                     required
                     autocomplete="off"
                   >
                 </label>
-                <label>
-                  {{ t('content.body') }}
-                  <textarea v-model="editingContentBody" name="content" rows="4" />
+                <label class="content-editor-field">
+                  <span class="field-label">{{ t('content.body') }}</span>
+                  <textarea v-model="editingContentBody" class="secondary-input" name="content" rows="4" />
                 </label>
                 <div class="content-editor-actions">
-                  <button class="primary-button compact-submit" type="submit">
-                    {{ t('content.save') }}
-                  </button>
                   <button class="secondary-button" type="button" @click="cancelContentEdit">
                     {{ t('content.cancel') }}
+                  </button>
+                  <button class="primary-button" type="submit">
+                    {{ t('content.save') }}
                   </button>
                 </div>
               </form>
@@ -5333,45 +5392,46 @@ onUnmounted(() => {
                 class="content-editor"
                 @submit.prevent="createContent"
               >
-                <!--
-                  The kinds this Gallery already uses, so a work's `description` or `source url` is a
-                  click rather than a spelling exercise. Kept as plain buttons in the form's own row:
-                  the label field stays free text, and the chips only fill it.
-                -->
-                <div class="content-kind-chips" data-testid="content-kind-chips">
-                  <button
-                    v-for="kind in contentKindOptions"
-                    :key="kind"
-                    type="button"
-                    class="content-kind-chip"
-                    :class="{ 'content-kind-chip-active': contentType === kind }"
-                    :data-content-kind="kind"
-                    @click="contentType = kind"
-                  >{{ kind }}</button>
+                <div class="content-editor-field">
+                  <label class="content-editor-field">
+                    <span class="field-label">{{ t('content.label') }}</span>
+                    <input
+                      v-model="contentType"
+                      class="secondary-input"
+                      name="contentType"
+                      required
+                      autocomplete="off"
+                      :placeholder="t('content.typePlaceholder')"
+                    >
+                  </label>
+                  <div v-if="contentKindOptions.length" class="content-kind-chips" data-testid="content-kind-chips">
+                    <button
+                      v-for="kind in contentKindOptions"
+                      :key="kind"
+                      type="button"
+                      class="content-kind-chip"
+                      :class="{ 'content-kind-chip-active': contentType === kind }"
+                      :data-content-kind="kind"
+                      @click="contentType = kind"
+                    >{{ kind }}</button>
+                  </div>
                 </div>
-                <label>
-                  {{ t('content.label') }}
-                  <input
-                    v-model="contentType"
-                    name="contentType"
-                    required
-                    autocomplete="off"
-                    :placeholder="t('content.typePlaceholder')"
-                  >
-                </label>
-                <label>
-                  {{ t('content.body') }}
+                <label class="content-editor-field">
+                  <span class="field-label">{{ t('content.body') }}</span>
                   <textarea
                     v-model="contentBody"
+                    class="secondary-input"
                     name="content"
                     rows="4"
                     required
                     :placeholder="t('content.bodyPlaceholder')"
                   />
                 </label>
-                <button class="primary-button compact-submit" type="submit">
-                  {{ t('content.addAction') }}
-                </button>
+                <div class="content-editor-actions">
+                  <button class="primary-button" type="submit">
+                    {{ t('content.addAction') }}
+                  </button>
+                </div>
               </form>
             </div>
           </section>
@@ -5456,24 +5516,11 @@ onUnmounted(() => {
                 :data-entry-id="entry.id"
                 @click="openEntryFromGallery(entry.id)"
               >
-                <div class="entry-stack">
-                  <LazyCardImage
-                    v-for="(ref, stackIndex) in entryStackLayers(entry)"
-                    :key="`${ref}-${stackIndex}`"
-                    class="entry-stack-image"
-                    :style="entryStackLayerStyle(stackIndex, entryStackLayers(entry).length)"
-                    :src="api.assetUrl(entryCardMediaRef(ref))"
-                    :alt="entry.title"
-                    loading="lazy"
-                    decoding="async"
-                  />
-                  <span v-if="entryStackLayers(entry).length === 0" class="entry-placeholder t3-library-text" aria-hidden="true">
-                    <CardCoverFallback :title="entry.title" :text="entry.coverText" />
-                  </span>
+                <EntryCardCover :api="api" :entry="entry">
                   <span v-if="entry.likeCount > 0" class="entry-like-badge" data-testid="entry-like-badge">
                     👍 {{ entry.likeCount }}
                   </span>
-                </div>
+                </EntryCardCover>
                 <span class="entry-meta">
                   <strong class="t3-library-text">{{ entry.title }}</strong>
                   <small>{{ entry.type }}</small>
@@ -5499,6 +5546,7 @@ onUnmounted(() => {
           v-else-if="!loading && props.offlineState?.connectionPhase !== 'no-copy'"
           ref="homePageRef"
           :api="api"
+          :hide-ambient-summary="fixedCardColumns"
           @open-entry="openEntryFromHome"
           @open-gallery="selectGallery"
           @create-entry="openCreation('entry')"
@@ -5603,6 +5651,7 @@ onUnmounted(() => {
   color: var(--text-primary);
   background: var(--page-background);
 }
+.gallery-app.has-wallpaper { isolation: isolate; }
 
 .app-header,
 .app-layout {
@@ -5625,6 +5674,8 @@ onUnmounted(() => {
 .sort-control select { min-height: var(--control-min-height); padding: 0.3rem 0.6rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); color: var(--text-primary); background: var(--surface); font: inherit; }
 
 .app-header { margin-bottom: 1.5rem; }
+.mobile-header-wallpaper,
+.sidebar-wallpaper { display: none; }
 .header-brand { display: flex; min-width: 0; align-items: center; gap: 0.75rem; }
 .app-title-copy { min-width: 0; }
 .mobile-navigation-toggle,
@@ -5646,19 +5697,27 @@ h2 { margin-bottom: 0; }
   cursor: pointer;
 }
 .header-controls { position: relative; display: flex; align-items: center; gap: 0.5rem; }
-.settings-panel { position: absolute; z-index: 10; top: calc(100% + 0.5rem); right: 0; box-sizing: border-box; width: min(36rem, calc(100vw - 2rem)); padding: 1rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-overlay); }
+.settings-panel { position: absolute; z-index: 10; top: calc(100% + 0.5rem); right: 0; display: flex; flex-direction: column; box-sizing: border-box; width: min(36rem, calc(100vw - 2rem)); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-overlay); }
+.settings-panel-body { min-height: 0; padding: 1rem; }
 .settings-panel h2 { margin-bottom: 0.8rem; font-size: 1rem; }
 .settings-panel label { display: grid; gap: 0.4rem; color: var(--text-muted); font-size: 0.8rem; font-weight: 700; }
 .settings-panel .checkbox-label { display: flex; align-items: center; gap: 0.45rem; }
 .settings-panel .checkbox-label input { width: 1rem; height: 1rem; margin: 0; }
 .settings-panel select { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--border-subtle); border-radius: 0.55rem; color: var(--text-primary); background: var(--surface-muted); font: inherit; }
+.wallpaper-settings { display: grid; gap: 0.5rem; min-width: 0; margin: 0.75rem 0; padding: 0.6rem 0.65rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); }
+.wallpaper-settings legend { padding-inline: 0.25rem; color: var(--text-muted); font-size: 0.8rem; font-weight: 700; }
+.wallpaper-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.settings-panel .wallpaper-transparency { grid-template-columns: 1fr auto; gap: 0.25rem 0.5rem; align-items: center; }
+.wallpaper-transparency input { grid-column: 1 / -1; width: 100%; min-height: 1.75rem; margin: 0; accent-color: var(--accent); }
+.wallpaper-settings .error-message { margin: 0; }
 .accent-row { display: flex; gap: 0.45rem; }
 .accent-swatch { box-sizing: border-box; width: 1.7rem; height: 1.7rem; padding: 0; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
 .accent-swatch-active { border-color: var(--text-primary); }
 .advanced-entry { display: grid; gap: 0.15rem; width: 100%; margin-top: 0.9rem; padding: 0.65rem 0.7rem; border: 1px solid var(--border-subtle); border-radius: 0.6rem; color: var(--text-primary); background: var(--surface-muted); font: inherit; text-align: left; cursor: pointer; }
 .advanced-entry small { color: var(--text-muted); font-weight: 400; font-size: 0.72rem; }
 .advanced-entry:hover, .advanced-entry:focus-visible { border-color: var(--accent); outline: none; }
-.offline-mode-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0 0 0.75rem; padding: 0.65rem 0.85rem; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-subtle)); border-radius: var(--radius-control); color: var(--text-primary); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); font-size: 0.84rem; }
+.offline-mode-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0 0 0.75rem; padding: 0.65rem 0.85rem; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-subtle)); border-radius: var(--radius-control); color: var(--text-primary); background: color-mix(in srgb, var(--accent-fill) 10%, var(--surface)); font-size: 0.84rem; }
+.offline-background-progress { position: fixed; top: max(4.75rem, calc(env(safe-area-inset-top) + 3.75rem)); left: 50%; z-index: 29; max-width: calc(100vw - 2rem); margin: 0; transform: translateX(-50%); pointer-events: none; box-shadow: var(--shadow-overlay); }
 .offline-discard-button, .offline-diagnostics-button, .offline-diagnostics-actions button { padding: 0.3rem 0.55rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); color: var(--text-primary); background: var(--surface); cursor: pointer; }
 .offline-discard-button { margin-left: auto; }
 .offline-diagnostics-button { margin-left: auto; }
@@ -5789,6 +5848,20 @@ h2 { margin-bottom: 0; }
      nothing and the row is worth more. */
   padding-bottom: 1rem;
 }
+.has-wallpaper .gallery-list {
+  --gallery-scroll-thumb-rgb: 23 32 51;
+  --gallery-scroll-thumb: rgb(var(--gallery-scroll-thumb-rgb) / calc(0.22 + 0.25 * var(--box-opacity, 1)));
+  scrollbar-color: var(--gallery-scroll-thumb) transparent;
+}
+.has-wallpaper[data-theme='dark'] .gallery-list { --gallery-scroll-thumb-rgb: 237 241 247; }
+@supports selector(::-webkit-scrollbar) {
+  /* Use the browser's custom scrollbar on Chromium so the end buttons disappear too. */
+  .has-wallpaper .gallery-list { scrollbar-color: auto; scrollbar-width: auto; }
+  .has-wallpaper .gallery-list::-webkit-scrollbar { width: 8px; background: transparent; }
+  .has-wallpaper .gallery-list::-webkit-scrollbar-track { background: transparent; }
+  .has-wallpaper .gallery-list::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--gallery-scroll-thumb); }
+  .has-wallpaper .gallery-list::-webkit-scrollbar-button { display: none; }
+}
 /* Pinned: no gap and no second card, so it reads as part of the sidebar rather than a panel stuck
    to it. */
 .sidebar-pinned { flex: 0 0 auto; display: grid; gap: 0.75rem; }
@@ -5809,8 +5882,8 @@ h2 { margin-bottom: 0; }
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in srgb, var(--accent) 5%, transparent) 45%,
-    color-mix(in srgb, var(--accent) 13%, var(--surface)) 100%
+    color-mix(in srgb, var(--accent-fill) 5%, transparent) 45%,
+    color-mix(in srgb, var(--accent-fill) 13%, var(--surface)) 100%
   );
   /* The wash's own corners are rounded like everything else on the panel — the colour only reaches
      the bottom edge, so rounding the two bottom corners is what the eye reads as "rounded ends".
@@ -5831,8 +5904,8 @@ h2 { margin-bottom: 0; }
 .create-form input { width: 100%; padding: 0.6rem 0.7rem; border: 1px solid var(--border-subtle); border-radius: 0.6rem; color: var(--text-primary); background: var(--surface-muted); }
 .create-form input:focus { border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 20%, transparent); }
 .form-hint { margin: -0.2rem 0 0; font-size: 0.72rem; line-height: 1.45; }
-.primary-button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; min-height: var(--control-min-height); padding: 0.45rem 0.8rem; border-color: var(--accent); border-radius: var(--radius-control); color: white; background: var(--accent); font-weight: 750; transition: background-color var(--transition-duration) ease, border-color var(--transition-duration) ease; }
-.primary-button:hover { background: var(--accent-hover); }
+.primary-button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; min-height: var(--control-min-height); padding: 0.45rem 0.8rem; border-color: var(--accent); border-radius: var(--radius-control); color: white; background: var(--accent-fill); font-weight: 750; transition: background-color var(--transition-duration) ease, border-color var(--transition-duration) ease; }
+.primary-button:hover { background: var(--accent-hover-fill); }
 .primary-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .primary-button:disabled { cursor: wait; opacity: 0.65; }
 
@@ -5843,13 +5916,6 @@ h2 { margin-bottom: 0; }
 .entry-card-main { display: block; width: 100%; padding: 0; border: 0; color: var(--text-primary); background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .entry-card-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .entry-placeholder { display: grid; min-height: 8rem; place-items: center; color: var(--tag-text); background: var(--tag-background); font-size: 2rem; font-weight: 850; }
-.entry-stack { position: relative; aspect-ratio: 4 / 3; overflow: hidden; isolation: isolate; background: var(--surface-muted); perspective: 28rem; perspective-origin: 50% 50%; transform-style: preserve-3d; }
-.entry-stack-image { position: absolute; display: block; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--border-subtle) 75%, transparent); border-radius: 0.15rem; box-shadow: 0 0.18rem 0.45rem rgb(15 23 42 / 16%); transform-style: preserve-3d; }
-.entry-stack-image:first-child { box-shadow: 0 0.28rem 0.7rem rgb(15 23 42 / 22%); }
-/* The cover slot's own box, exactly: a flow placeholder sized its letter by `min-height` instead,
-   and on a narrow card that box is taller than the cover it sits in, so the letter — and now the
-   work's text — centred against the wrong height and looked low. */
-.entry-stack .entry-placeholder { position: absolute; inset: 0; height: 100%; min-height: 0; }
 /* The horizontal card (a Gallery whose titles are long enough that a narrow card reads badly):
    the cover becomes a portrait panel on the left, the title sits beside it and sets the card's
    width. The height is what is anchored — a long title lengthens the row not at all.
@@ -5861,6 +5927,8 @@ h2 { margin-bottom: 0; }
 .entry-card.is-horizontal { width: fit-content; max-width: 100%; }
 .entry-card.is-horizontal .entry-card-main { display: flex; align-items: stretch; }
 .entry-card.is-horizontal .entry-stack { flex: 0 0 auto; width: 6.05rem; height: auto; aspect-ratio: 3 / 4; }
+.fixed-card-columns .entry-card.is-horizontal { width: 100%; }
+.fixed-card-columns .entry-card.is-horizontal .entry-stack { width: min(6.05rem, 50%); }
 .entry-card.is-horizontal .entry-meta { flex: 0 1 auto; min-width: 0; align-content: start; }
 .entry-card.is-horizontal .entry-meta strong {
   display: -webkit-box;
@@ -5869,9 +5937,6 @@ h2 { margin-bottom: 0; }
   -webkit-line-clamp: 4;
   line-clamp: 4;
 }
-/* The fan of previews is drawn for a 4/3 box; in the portrait panel its widths are the ones that
-   overflow, so the spread is read against the panel's own height. */
-.entry-card.is-horizontal .entry-stack-image { max-width: 100%; }
 /* The page's invisible centre axis, with one card on each side of it. The left card starts at the
    page's left edge; the right card starts at the axis, which is the left edge of its own column.
    So both columns read the same way — a card grows to the right from where its column begins, as
@@ -5889,10 +5954,10 @@ h2 { margin-bottom: 0; }
    above divides exactly that width between the pictures. */
 .entry-media-viewer.expanded { max-width: 100%; }
 .entry-media-image { display: block; width: 100%; max-height: 24rem; object-fit: contain; border: 1px solid var(--border-subtle); border-radius: var(--radius-card); background: var(--surface-muted); }
-.media-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / 55%); font-size: 1.25rem; line-height: 1; cursor: pointer; }
+.media-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / calc(55% * var(--box-opacity, 1))); font-size: 1.25rem; line-height: 1; cursor: pointer; }
 .media-prev { left: 0.5rem; }
 .media-next { right: 0.5rem; }
-.media-count { position: absolute; bottom: 0.5rem; right: 0.5rem; padding: 0.15rem 0.5rem; border-radius: 999px; color: #fff; background: rgb(0 0 0 / 55%); font-size: 0.75rem; }
+.media-count { position: absolute; bottom: 0.5rem; right: 0.5rem; padding: 0.15rem 0.5rem; border-radius: 999px; color: #fff; background: rgb(0 0 0 / calc(55% * var(--box-opacity, 1))); font-size: 0.75rem; }
 /* The expand control sits outside the image at mid-height (the marked spot);
    the add slot follows it on the right, so the two never overlap. */
 .media-expand, .media-add-slot, .media-collapse { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); color: var(--text-muted); background: var(--surface); cursor: pointer; transition: color var(--transition-duration) ease, border-color var(--transition-duration) ease; }
@@ -5901,13 +5966,13 @@ h2 { margin-bottom: 0; }
 /* Same height as the image beside it, deliberately much narrower. */
 .media-add-slot { flex: 0 0 auto; width: 2rem; height: 3rem; }
 .media-add-empty { display: flex; align-items: center; justify-content: center; width: 100%; height: 12rem; border: 1px dashed var(--border-subtle); border-radius: var(--radius-card); color: var(--text-muted); background: var(--surface-muted); cursor: pointer; }
-.media-add-floating { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / 55%); cursor: pointer; }
+.media-add-floating { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / calc(55% * var(--box-opacity, 1))); cursor: pointer; }
 /* Inside the right edge of the last image, mirroring the pager arrows. */
-.media-collapse { position: absolute; top: 50%; right: 0.5rem; transform: translateY(-50%); width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / 55%); }
+.media-collapse { position: absolute; top: 50%; right: 0.5rem; transform: translateY(-50%); width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / calc(55% * var(--box-opacity, 1))); }
 /* Delete sits on the picture itself (any display mode); the move arrows reuse
    the pager's own circles so a strip of them reads as one control family. */
-.media-delete { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / 55%); cursor: pointer; }
-.media-delete:hover { background: rgb(150 20 20 / 75%); }
+.media-delete { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; width: 2.5rem; height: 2.5rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / calc(55% * var(--box-opacity, 1))); cursor: pointer; }
+.media-delete:hover { background: rgb(150 20 20 / calc(75% * var(--box-opacity, 1))); }
 /* On a phone the add control moves up so the pair stays centred as one block. */
 .media-add-floating.with-delete { top: calc(50% - 2.4rem); }
 .media-delete.floating { top: calc(50% + 2.4rem); }
@@ -5950,9 +6015,9 @@ h2 { margin-bottom: 0; }
 .detail-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
 .detail-toolbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.4rem; }
 .detail-toolbar-actions .secondary-button { white-space: nowrap; }
-.toolbar-action-primary { color: white; border-color: var(--accent); background: var(--accent); }
+.toolbar-action-primary { color: white; border-color: var(--accent); background: var(--accent-fill); }
 .toolbar-action-active { border-color: var(--accent); color: var(--accent); }
-.template-notice { margin: -0.75rem 0 0.75rem; padding: 0.5rem 0.7rem; border-radius: 0.55rem; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); font-size: 0.8rem; }
+.template-notice { margin: -0.75rem 0 0.75rem; padding: 0.5rem 0.7rem; border-radius: 0.55rem; color: var(--accent); background: color-mix(in srgb, var(--accent-fill) 10%, transparent); font-size: 0.8rem; }
 .batch-review-notice { margin: -0.4rem 0 1rem; padding: 0.7rem 0.85rem; border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-subtle)); border-radius: var(--radius-control); color: var(--text-primary); background: var(--accent-soft); font-size: 0.86rem; line-height: 1.5; }
 .back-button { padding: 0; border: 0; color: var(--accent); background: transparent; font: inherit; cursor: pointer; }
 .secondary-button { padding: 0.45rem 0.7rem; }
@@ -6010,8 +6075,10 @@ h2 { margin-bottom: 0; }
 .author-duplicate-warning { margin: 0.3rem 0 0; color: var(--text-muted); font-size: 0.8rem; }
 .compact-submit { padding: 0.46rem 0.62rem; }
 .tag-editor { min-width: 0; }
-.content-item { padding: 0.75rem; border-radius: 0.65rem; background: var(--surface-muted); }
-.content-item + .content-item { margin-top: 0.5rem; }
+.content-item,
+.add-content-control .content-editor { padding: 0.75rem; border-radius: var(--radius-control); background: var(--surface-muted); }
+.content-item + .content-item,
+.content-item + .add-content-control { margin-top: 0.5rem; }
 .content-item-header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
 .content-item-header > span { color: var(--accent); font-size: 0.72rem; font-weight: 750; }
 .content-item-actions { display: flex; gap: 0.5rem; }
@@ -6019,12 +6086,26 @@ h2 { margin-bottom: 0; }
 .content-action-button:disabled { cursor: default; opacity: 0.3; }
 .danger-action { color: #a12626; }
 .danger-button { border-color: #a12626; color: #a12626; }
-.armable-armed { border-color: #a12626; color: #a12626; background: #fff0f0; }
-.content-editor-actions { display: flex; gap: 0.5rem; }
+.armable-armed { border-color: #a12626; color: #a12626; background: var(--error-fill); }
+.content-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 0.75rem;
+}
+.content-editor-field { display: grid; min-width: 0; gap: 0.35rem; }
+.content-editor textarea { line-height: 1.5; resize: vertical; }
+.content-editor-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
 .content-kind-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-.content-kind-chip { padding: 0.28rem 0.55rem; border: 1px solid var(--border-subtle); border-radius: 999px; color: var(--text-muted); background: var(--surface); font: inherit; font-size: 0.74rem; cursor: pointer; }
+.content-kind-chip { min-width: 0; max-width: 100%; padding: 0.28rem 0.55rem; border: 1px solid var(--border-subtle); border-radius: 999px; color: var(--text-muted); background: var(--surface); font: inherit; font-size: 0.74rem; overflow-wrap: anywhere; cursor: pointer; }
 .content-kind-chip:hover, .content-kind-chip:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
-.content-kind-chip-active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.content-kind-chip-active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent-fill) 12%, transparent); }
 .rating-rows { display: grid; gap: 0.35rem; }
 .rating-row { display: flex; align-items: center; gap: 0.85rem; min-height: 2rem; }
 .rating-name { min-width: 8rem; color: var(--text-muted); font-size: 0.8rem; }
@@ -6041,7 +6122,7 @@ h2 { margin-bottom: 0; }
 /* The dimension's own delete, left of the arrows: muted until hovered, because a person opens a
    rating row for its stars and this is the one control in it that reaches every work of the Gallery. */
 .rating-delete-button { padding: 0.05rem 0.3rem; border: none; border-radius: 0.35rem; color: var(--text-muted); background: none; font-size: 0.9rem; line-height: 1; cursor: pointer; }
-.rating-delete-button:hover { color: var(--danger, #b3261e); background: color-mix(in srgb, var(--danger, #b3261e) 12%, transparent); }
+.rating-delete-button:hover { color: var(--danger, #b3261e); background: rgb(179 38 30 / calc(12% * var(--box-opacity, 1))); }
 .add-rating-control { display: flex; }
 .content-item p { margin: 0.35rem 0 0; white-space: pre-wrap; }
 .content-link { display: inline-block; margin: 0.35rem 0 0; color: var(--accent); overflow-wrap: anywhere; }
@@ -6050,7 +6131,9 @@ h2 { margin-bottom: 0; }
 .editable-entry-title { cursor: text; }
 .entry-title-input {
   min-width: 0;
-  flex: 1;
+  /* A zero flex base makes the heading's `flex-wrap: wrap` below dead weight on a
+     phone, where the nowrap usage stats then squeeze the input to the leftover. */
+  flex: 1 1 auto;
   font: inherit;
   font-size: var(--font-size-page-title);
   font-weight: 700;
@@ -6061,8 +6144,8 @@ h2 { margin-bottom: 0; }
 .detail-usage-count { font-weight: 700; color: var(--text-primary); }
 .entry-usage-note { color: var(--text-muted); }
 .entry-stack { position: relative; }
-.entry-like-badge { position: absolute; left: 0.4rem; bottom: 0.4rem; z-index: 1; padding: 0.1rem 0.45rem; border-radius: 999px; background: rgb(0 0 0 / 55%); color: #fff; font-size: 0.7rem; }
-.error-message { padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: #fff0f0; }
+.entry-like-badge { position: absolute; left: 0.4rem; bottom: 0.4rem; z-index: 1; padding: 0.1rem 0.45rem; border-radius: 999px; background: rgb(0 0 0 / calc(55% * var(--box-opacity, 1))); color: #fff; font-size: 0.7rem; }
+.error-message { padding: 0.75rem; border-radius: 0.6rem; color: #a12626; background: var(--error-fill); }
 
 @media (max-width: 44rem) {
   /* The settings panel is the frame's own surface on a phone: the header
@@ -6087,9 +6170,13 @@ h2 { margin-bottom: 0; }
     align-items: center;
     margin: -0.25rem -0.25rem 0.75rem;
     padding: 0.25rem;
-    background: color-mix(in srgb, var(--page-background) 92%, transparent);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-panel);
+    background: color-mix(in srgb, var(--page-background) calc(92% * var(--box-opacity, 1)), transparent);
     backdrop-filter: blur(0.6rem);
   }
+  .app-header.is-highlighted, .app-header:focus-within { border-color: var(--accent); }
+  .mobile-header-wallpaper { display: block; }
   .mobile-navigation-toggle { display: inline-grid; flex: 0 0 auto; }
   .app-title-copy .eyebrow,
   .app-title-copy .subtitle { display: none; }
@@ -6104,11 +6191,13 @@ h2 { margin-bottom: 0; }
     left: max(0.75rem, env(safe-area-inset-left));
     width: auto;
     max-height: calc(100dvh - 5rem - env(safe-area-inset-bottom));
-    overflow-y: auto;
   }
+  .settings-panel-body { overflow-y: auto; }
   .settings-panel select,
   .settings-panel .advanced-entry,
-  .settings-panel .checkbox-label { min-height: 44px; }
+  .settings-panel .checkbox-label,
+  .wallpaper-actions button,
+  .wallpaper-transparency input { min-height: 44px; }
   .accent-swatch { width: 44px; height: 44px; }
   .app-layout { grid-template-columns: 1fr; }
   /* The floating Back / scroll-to-top block is fixed in the bottom-right corner, so whatever a page
@@ -6129,12 +6218,14 @@ h2 { margin-bottom: 0; }
     background: rgb(15 23 42 / 48%);
   }
   .sidebar {
+    --sidebar-width: min(20rem, calc(100vw - 3rem));
+    --sidebar-slide: calc(var(--sidebar-width) * 1.05);
     position: fixed;
     z-index: 60;
     top: 0;
     bottom: 0;
     left: 0;
-    width: min(20rem, calc(100vw - 3rem));
+    width: var(--sidebar-width);
     max-width: 100%;
     /* The drawer itself does not scroll: the gallery list inside it does, and the shortcuts stay
        pinned to its bottom edge. */
@@ -6147,7 +6238,7 @@ h2 { margin-bottom: 0; }
       max(1rem, env(safe-area-inset-left));
     border-radius: 0 var(--radius-panel) var(--radius-panel) 0;
     visibility: hidden;
-    transform: translateX(-105%);
+    transform: translateX(calc(-1 * var(--sidebar-slide)));
     transition: transform var(--transition-duration) ease, visibility 0s linear var(--transition-duration);
   }
   .sidebar.sidebar-open {
@@ -6155,6 +6246,16 @@ h2 { margin-bottom: 0; }
     transform: translateX(0);
     transition-delay: 0s;
   }
+  .sidebar-wallpaper { display: block; }
+  /* Counter the drawer's movement so its pre-mounted wallpaper stays aligned to the viewport. */
+  .sidebar-wallpaper :deep(.app-wallpaper) {
+    inset: -1px auto auto -1px; /* Align past the drawer's 1px border. */
+    width: 100vw;
+    height: calc(100% + 2px);
+    transform: translateX(var(--sidebar-slide));
+    transition: transform var(--transition-duration) ease;
+  }
+  .sidebar-open .sidebar-wallpaper :deep(.app-wallpaper) { transform: translateX(0); }
   .sidebar-mobile-header {
     display: flex;
     min-height: 44px;
@@ -6188,6 +6289,11 @@ h2 { margin-bottom: 0; }
   }
   .entry-detail[data-edit-mode='true'] .facet-sort-controls,
   .entry-detail[data-edit-mode='true'] .content-item-actions { flex-wrap: wrap; }
+  .content-editor { grid-template-columns: minmax(0, 1fr); }
+  .content-editor input,
+  .content-editor-actions button,
+  .content-kind-chip { min-height: 44px; }
+  .content-editor-actions button { flex: 1 1 auto; }
   .entry-detail[data-edit-mode='true'] .facet-sort-controls button,
   .entry-detail[data-edit-mode='true'] .rating-sort-controls button {
     min-width: 44px;
@@ -6221,7 +6327,7 @@ h2 { margin-bottom: 0; }
     color: var(--accent);
     background: var(--surface-muted);
   }
-  .entry-detail[data-edit-mode='true'] .facet-sort-controls .armable-armed { color: #a12626; background: #fff0f0; }
+  .entry-detail[data-edit-mode='true'] .facet-sort-controls .armable-armed { color: #a12626; background: var(--error-fill); }
   .rating-row {
     display: grid;
     grid-template-columns: max-content max-content;

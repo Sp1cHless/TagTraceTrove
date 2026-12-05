@@ -81,6 +81,81 @@ def test_the_navigation_is_not_a_card_set():
     assert cards_of(CHROME_ONLY) == []
 
 
+def language_menu_listing():
+    languages = "".join(
+        f'<a class="locale" href="/dm3/{locale}/actresses/%E5%BD%A9">'
+        f'<img src="/img/flags/{locale}.png" width="24" height="24">{label}</a>'
+        for locale, label in [("cn", "简体中文"), ("en", "English"), ("ja", "日本語"),
+                              ("ko", "한국어"), ("ms", "Melayu"), ("th", "ไทย"),
+                              ("de", "Deutsch"), ("fr", "Français"), ("vi", "Tiếng Việt"),
+                              ("id", "Indonesia"), ("fil", "Filipino"), ("pt", "Português")])
+    works = "".join(
+        f'<article class="work"><a href="/cn/work-{index}">Work {index}</a>'
+        f'<img src="/media/work-{index}/cover-t.jpg"></article>'
+        for index in range(12))
+    return (f'<html><body><div class="mobile-menu"><div>{languages}</div></div>'
+            f'<nav class="desktop-menu"><div>{languages}</div></nav>'
+            f'<main class="works">{works}</main></body></html>')
+
+
+def test_language_menus_with_flags_are_not_work_card_groups():
+    html = language_menu_listing()
+    groups = cards_of(html)
+    assert len(groups) == 1
+    assert groups[0].count == 12
+    assert groups[0].selector == "article.work"
+    assert all("/cn/work-" in to_html(member) for member in cards_of_group(html, groups[0]))
+
+
+def test_a_flag_before_the_real_lazy_cover_does_not_hide_the_work():
+    from src.builder.cards import preview_of
+
+    works = "".join(
+        f'<article class="work"><a href="/cn/work-{index}">Work {index}</a>'
+        '<img src="/img/flags/china.png" width="24" height="24">'
+        f'<img src="/blank.gif" data-src="/media/work-{index}/cover.jpg"></article>'
+        for index in range(3))
+    groups = cards_of(f'<main>{works}</main>')
+    assert groups and groups[0].count == 3
+    assert preview_of(groups[0])["cover_url"] == "/media/work-0/cover.jpg"
+
+
+def test_flag_named_subject_images_remain_usable_outside_flag_asset_directories():
+    works = "".join(
+        f'<article class="work"><a href="/work/{index}">Work {index}</a>'
+        f'<img src="/media/flagship-{index}.jpg" width="48" height="48"></article>'
+        for index in range(3))
+    assert cards_of(f'<main>{works}</main>')[0].count == 3
+
+
+def test_app_builder_opens_the_works_picker_without_a_console_group_choice(monkeypatch):
+    import build_listing
+    import pytest
+    from src.builder.capture import Capture, plain_documents
+
+    url = "https://fixture.test/dm3/cn/actresses/author"
+    capture = Capture(url=url, status=200, documents=plain_documents(language_menu_listing()))
+    monkeypatch.setattr(build_listing, "capture_browser", lambda *args, **options: capture)
+
+    def no_console(*args):
+        raise AssertionError("language menus must not force the app into a console group choice")
+
+    class ReachedWorksPicker(Exception):
+        pass
+
+    def choose_works(page_url, cards):
+        assert len(cards) == 12
+        assert all(card["title"].startswith("Work ") for card in cards)
+        assert all(card["link"].startswith("/cn/work-") for card in cards)
+        assert all(card["cover"] == "cover-t.jpg" for card in cards)
+        raise ReachedWorksPicker
+
+    monkeypatch.setattr(build_listing, "ask", no_console)
+    monkeypatch.setattr(build_listing, "choose_card", choose_works)
+    with pytest.raises(ReachedWorksPicker):
+        build_listing.main(["--browser", "--kind=artist", url, url + "?page=2"])
+
+
 def test_cards_wrapped_in_rows_are_still_one_set():
     """A responsive grid wraps every two cards in a row, so the cards are not siblings —
     the row is. The set is still one set, and it is the cards that repeat."""
@@ -188,3 +263,73 @@ def test_a_card_page_marks_itself_as_row_scoped():
     assert capture.documents[0].format == "markup"
     assert "relative to a row" in " ".join(capture.notes)
     assert sample_card_html(group).startswith("<li")
+
+
+def test_unclassed_cards_keep_twelve_rows_through_builder_and_runtime(tmp_path):
+    import json
+    from dataclasses import replace
+
+    from build_listing import row_selector_for
+    from src.builder.listing import (cards_as_read_by_the_runtime, check_over_cards,
+                                     listing_draft, pagination_from, rule_from)
+    from src.builder.learn import draft_base
+    from src.generic.htmltree import select_all
+
+    def page(start):
+        works = "".join(
+            '<div><div class="thumbnail group"><div class="relative aspect-w-16">'
+            f'<a href="/cn/work-{index}"><img class="w-full" data-src="/covers/{index}.jpg"></a>'
+            f'<a href="/cn/work-{index}"><span>2:52:49</span></a></div>'
+            f'<div class="my-2 text-sm"><a href="/cn/work-{index}">Work {index}</a></div>'
+            '</div></div>'
+            for index in range(start, start + 12))
+        return ('<html><body><div class="sm:container mx-auto">'
+                f'<div class="grid grid-cols-2">{works}</div></div></body></html>')
+
+    first, second = page(0), page(12)
+    root = parse_html(first)
+    assert len(select_all(root, "div.grid.grid-cols-2 div")) == 48, "reproduce the reported expansion"
+    group = cards_of(first)[0]
+    members = cards_of_group(first, group, root=root)
+    assert group.count == len(members) == 12
+    assert ">" in group.selector
+    assert all(member.parent.attr("class") == "grid grid-cols-2" for member in members)
+    group = replace(group, scope=row_selector_for(root, group, members, picked=[group.selector]))
+    fields = {
+        "source_id": {"from": "html", "select": "a", "attr": "href",
+                      "filter": [r"/cn/([^/?#]+)"], "group": 1},
+        "title": {"from": "html", "select": "div.my-2.text-sm a", "text": True},
+        "cover_url": {"from": "html", "select": "img.w-full", "attr": "data-src", "absolute": True},
+        "detail_url": {"from": "html", "select": "a", "attr": "href", "absolute": True},
+    }
+    rule = rule_from(group, fields)
+    pages = [(BASE + "artist/one?page=1", first), (BASE + "artist/one?page=2", second)]
+    assert check_over_cards(rule, pages) == []
+    draft = {**draft_base(BASE), **listing_draft(host="fixture.test", kind="artist",
+             url_pattern=r"^https?://fixture\.test/artist/(?P<id>[^/?#]+)", rule=rule,
+             pagination=pagination_from(pages))}
+    path = tmp_path / "site.json"
+    path.write_text(json.dumps(draft), encoding="utf-8")
+    for start, (url, html) in zip((0, 12), pages):
+        cards = cards_as_read_by_the_runtime(path, url, html, kind="artist")
+        assert len(cards) == 12
+        assert [card["source_id"] for card in cards] == [f"work-{index}" for index in range(start, start + 12)]
+        assert all(card["title"].startswith("Work ") and card["cover_url"] for card in cards)
+
+
+def test_direct_child_selectors_do_not_expand_into_descendants():
+    import pytest
+    from src.generic.htmltree import select_all
+
+    root = parse_html('<main><div class="grid"><div id="outer"><div id="inner">'
+                      '<a href="/one">One</a></div></div><div id="second">'
+                      '<a href="/two">Two</a></div></div></main>')
+    assert [node.attr("id") for node in select_all(root, "div.grid > div")] == ["outer", "second"]
+    assert [node.attr("id") for node in select_all(root, "main div.grid>div")] == ["outer", "second"]
+    assert [node.attr("id") for node in select_all(root, "div.grid div")] == ["outer", "inner", "second"]
+    assert [node.attr("href") for node in select_all(root, "div.grid > div a")] == ["/one", "/two"]
+    assert [node.attr("href") for node in select_all(root, "div.grid > div > a")] == ["/two"]
+    assert len(select_all(root, "#outer, div.grid > div")) == 2
+    for selector in ("> div", "div >", "div > > a"):
+        with pytest.raises(ValueError):
+            select_all(root, selector)

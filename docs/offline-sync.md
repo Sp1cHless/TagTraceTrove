@@ -45,6 +45,7 @@ Web client (`apps/web/src/offline/`):
 | `local-final-state.ts` | editable local drafts vs immutable submitted originals |
 | `sync-mutation-plan.ts` | ordered native mutation plan |
 | `snapshot-delta.ts` | incremental delta request/validation |
+| `snapshot-blocks.ts` | block transfer, reconstruction and checksum validation against the installed snapshot |
 | `offline-media.ts`, `offline-media-task.ts`, `cache-names.ts`, `cached-media-response.ts`, `cached-media-object-urls.ts` | media preload, cache sharding, application-level cache path |
 | `native-background-transfer.ts` | Android WorkManager handoff |
 | `pending-work-export.ts`, `pending-work-restore.ts` | private forensic export and atomic restore |
@@ -62,6 +63,7 @@ snapshot; replay/change-feed/receipts). HTTP routes are registered in
 
 - `GET /api/sync/capabilities`
 - `GET /api/sync/snapshot`
+- `POST /api/sync/blocks`
 - `POST /api/sync/delta`
 - `GET /api/sync/changes`
 - `POST /api/sync/ack`
@@ -96,6 +98,22 @@ rows, stable Author Directory UUIDs, and an atomic `changeSeq` high-water mark.
 The shared parser keeps these additions optional so persisted format-v1/v2
 generations remain readable after an app upgrade. Each generation carries a
 **checksum**.
+
+### Snapshot block transfer
+
+The first download uses a full snapshot. An update with a verified local baseline prefers
+`POST /api/sync/blocks` when the server advertises `featureFlags.snapshotBlocks`. The client sends
+the SHA-256 hashes of blocks it already has. The server takes a consistent snapshot, returns the
+ordered block manifest, and transfers the missing blocks. `packages/shared/src/schemas/snapshot-blocks.ts`
+defines the format and the partition rules used by both sides. The transfer is scoped to the library,
+sync epoch, client, and selected media mode. Each response is bounded to 256 KiB of serialized UTF-8,
+with a 48 MiB transfer limit. Token and offset keep later pages on the same snapshot.
+
+The client checks the block hashes, scope, cursor, schema, and reconstructed snapshot checksum before
+installing. It acknowledges the served cursor after installation. When allowed by the caller, matching
+payload hash, schema version, and change cursor let an update reuse its installed generation. Older
+clients and servers can still use `/api/sync/delta` and the full-snapshot route. The client only falls back
+for supported unavailability or size-limit responses. Integrity errors leave the active generation in place.
 
 ### IndexedDB `t3-offline`
 
@@ -822,12 +840,12 @@ are **never pruned by acknowledgement**.
 
 The Web API layer can request and validate a page but **deliberately does not apply it or send an
 ack**: not all snapshot entities have complete journal records (some are null/partial), so an empty
-feed does not establish that a full snapshot is unchanged. Offline Update therefore verifies and
-installs an authoritative full snapshot.
+feed does not establish that a full snapshot is unchanged. Offline Update relies on the verified
+snapshot paths in §2 for the authoritative copy.
 
-`DELTA-01`-class contract: the current server advertises a real
-`completeSnapshotDelta`; the first Download is full, later Updates delta with no
-injected flag. An explicit unavailable (server restart / session expiry /
+`DELTA-01`-class contract: the server advertises `completeSnapshotDelta` for the legacy
+delta path. A client using that path may fall back to a full snapshot after an explicit unavailable
+response (server restart / session expiry /
 baseline eviction) falls back to a verified full snapshot; drop / reorder /
 corrupt pages / scope mismatch are refused, never silently masked. The durable
 shared client UUID is stable across Update/replay/cold start; media mode

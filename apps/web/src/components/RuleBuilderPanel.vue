@@ -655,7 +655,7 @@ onBeforeUnmount(stopTimers);
 .rule-builder__exists-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
 .rule-builder__kinds { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .rule-builder__kind-active { border-color: var(--accent); color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  background: color-mix(in srgb, var(--accent-fill) 12%, transparent); }
 /* `text-button` is a page-local class in AuthorPage, so with that name this button fell back to the
    browser's own chrome — square, bordered, and bigger than anything else on the page. It is the
    shared control like every other action, sized like the entry editor's corner actions. */

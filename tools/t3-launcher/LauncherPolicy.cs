@@ -43,6 +43,41 @@ public static class LauncherPolicy
         return null;
     }
 
+    /// <summary>
+    /// The PID owning a TCP listener on <paramref name="port"/>, read from `netstat -ano` output.
+    /// "Port already in use" alone tells the person nothing about what to close, so the launcher
+    /// reports the owner by name and PID.
+    /// </summary>
+    public static int? ListeningProcessId(string netstatOutput, int port)
+    {
+        string suffix = ":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        foreach (string raw in netstatOutput.Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 5) continue;
+            if (!parts[0].Equals("TCP", StringComparison.OrdinalIgnoreCase)) continue;
+            // Windows prints the state name in English even on a localized console.
+            if (!parts[^2].Equals("LISTENING", StringComparison.OrdinalIgnoreCase)) continue;
+            // Matching makes "18765" a different port from "8765".
+            if (!parts[1].EndsWith(suffix, StringComparison.Ordinal)) continue;
+            if (int.TryParse(parts[^1], out int processId)) return processId;
+        }
+        return null;
+    }
+
+    /// <summary>The last lines of a log, for a failure window that must stay readable.</summary>
+    public static string Tail(string text, int maxLines)
+    {
+        if (string.IsNullOrEmpty(text) || maxLines <= 0) return string.Empty;
+        string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        int end = lines.Length;
+        while (end > 0 && lines[end - 1].Length == 0) end--;
+        int start = Math.Max(0, end - maxLines);
+        return string.Join(Environment.NewLine, lines[start..end]);
+    }
+
     public static IReadOnlyList<string> NodeCandidates(
         string repoRoot,
         string localAppData,
