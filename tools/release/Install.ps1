@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param([string]$InstallRoot, [string]$LegacyRoot, [switch]$Start, [switch]$NoShortcut,
-    [int]$Port, [int]$TlsPort, [string]$InstanceName, [int]$BootstrapPid)
+    [int]$Port, [int]$TlsPort, [string]$InstanceName, [int]$BootstrapPid,
+    [string]$PreparedDirectory, [switch]$StopRunning, [string]$ExpectedBaseVersion,
+    [switch]$StartMenu, [switch]$ExistingShortcutsOnly, [switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $script:installStage = 'Initializing installer'
@@ -28,9 +30,14 @@ Write-InstallStage 'Loading installation helpers'
 # Windows PowerShell 5.1 can evaluate advanced-script parameter defaults
 # before PSScriptRoot is populated when invoked with -File (Install.cmd).
 if ([string]::IsNullOrWhiteSpace($InstallRoot)) { $InstallRoot = $PSScriptRoot }
-$source = Get-T3FullPath $PSScriptRoot
 $root = Get-T3FullPath $InstallRoot
-if ($root -ne $source -and ($root.StartsWith($source + '\', [StringComparison]::OrdinalIgnoreCase) -or $source.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase))) { throw 'The release source and installation must be separate directories, or exactly the same directory.' }
+$source = Get-T3FullPath $PSScriptRoot
+if ($PreparedDirectory) {
+    $source = Assert-T3Child $PreparedDirectory $root
+    if ((Split-Path $source -Parent) -ne (Join-Path $root 'versions') -or (Split-Path $source -Leaf) -notmatch '^\.staging-[a-f0-9]{12}$') { throw 'Invalid prepared Windows package directory.' }
+} elseif ($root -ne $source -and ($root.StartsWith($source + '\', [StringComparison]::OrdinalIgnoreCase) -or $source.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase))) {
+    throw 'The release source and installation must be separate directories, or exactly the same directory.'
+}
 Write-InstallStage ('Checking package at ' + $source)
 $verifyProgress = { param($Index, $Total, $Name); Write-InstallStage ("Verifying $Index/$Total : $Name") }
 $manifest = Read-T3Manifest $source -Progress $verifyProgress
@@ -43,17 +50,23 @@ foreach ($file in $manifest.files.PSObject.Properties) {
     }
 }
 $statePath = Join-Path $root 'installation.json'
-if ($root -ne $source -and (Test-Path -LiteralPath $root) -and -not (Test-Path -LiteralPath $statePath) -and @(Get-ChildItem -LiteralPath $root -Force).Count -gt 0) { throw 'Destination is not a T3-managed installation; choose an empty directory.' }
+if (-not $PreparedDirectory -and -not (Test-Path -LiteralPath $statePath) -and
+    $manifest.PSObject.Properties['setupRequired'] -and $manifest.setupRequired) {
+    throw 'Use the Windows Setup EXE for the first installation of T3.'
+}
+if (-not $PreparedDirectory -and $root -ne $source -and (Test-Path -LiteralPath $root) -and -not (Test-Path -LiteralPath $statePath) -and @(Get-ChildItem -LiteralPath $root -Force).Count -gt 0) { throw 'Destination is not a T3-managed installation; choose an empty directory.' }
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 Write-InstallStage 'Acquiring installation lock'
 $lock = [IO.File]::Open((Join-Path $root '.maintenance.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
     if ($BootstrapPid -and $root -ne $source) { throw 'Bootstrap process exemption is only allowed for installing in place.' }
-    Write-InstallStage 'Checking process ownership (WMI)'
-    Assert-T3Stopped $root $BootstrapPid
     $state = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
     if ($state -and $state.product -ne 'T3') { throw 'Invalid installation identity.' }
     if ($state -and [version]$manifest.version -lt [version]$state.version) { throw 'Downgrade refused. Restore a backup with its matching version instead.' }
+    if ($ExpectedBaseVersion -and (-not $state -or $ExpectedBaseVersion -ne $state.version)) { throw 'The installed version changed before the update could be applied.' }
+    Write-InstallStage 'Checking process ownership (WMI)'
+    if ($StopRunning -and $state -and $state.currentDirectory) { Stop-T3Installed $root $state }
+    Assert-T3Stopped $root $BootstrapPid
     $savedPort = if ($state -and $state.PSObject.Properties['port']) { [int]$state.port } else { 8765 }
     $savedTlsPort = if ($state -and $state.PSObject.Properties['tlsPort']) { [int]$state.tlsPort } else { 8766 }
     $savedName = if ($state -and $state.PSObject.Properties['instanceName']) { [string]$state.instanceName } else { '' }
@@ -85,10 +98,12 @@ try {
         Write-Host 'Copied the legacy data folder; the original remains unchanged.'
     }
     $destination = Assert-T3Child (Join-Path $root ('versions/' + $manifest.version)) $root
-    $manifestHash = (Get-FileHash -LiteralPath (Join-Path $source 'release-manifest.json')).Hash
+    $manifestHash = Get-T3FileSha256 (Join-Path $source 'release-manifest.json')
     if (Test-Path -LiteralPath $destination) {
-        if ((Get-FileHash -LiteralPath (Join-Path $destination 'release-manifest.json')).Hash -ne $manifestHash) { throw 'This version already exists with different bytes. Increase the release version.' }
+        if ((Get-T3FileSha256 (Join-Path $destination 'release-manifest.json')) -ne $manifestHash) { throw 'This version already exists with different bytes. Increase the release version.' }
         $null = Read-T3Manifest $destination -Progress $verifyProgress
+    } elseif ($PreparedDirectory) {
+        Move-Item -LiteralPath $source -Destination $destination
     } else {
         $stage = Assert-T3Child (Join-Path $root ('versions/.staging-' + [guid]::NewGuid().ToString('N').Substring(0,12))) $root
         New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -100,8 +115,6 @@ try {
     }
     Write-InstallStage 'Committing installed version'
     Write-T3Json (Join-Path $destination 'installed.json') @{ dataDirectory = $data; installRoot = $root; port = $Port; tlsPort = $TlsPort; displayName = $displayName }
-    # Only switch the current version after copy, integrity check and backup succeed.
-    Write-T3Json $statePath @{ product = 'T3'; version = $manifest.version; currentDirectory = $destination; dataDirectory = $data; previousDirectory = $(if ($state) { $state.currentDirectory } else { $null }); preUpdateBackup = $backup; port = $Port; tlsPort = $TlsPort; instanceName = $InstanceName; shortcutName = $shortcutName }
     Write-InstallStage 'Updating installation entry points'
     Copy-Item -LiteralPath (Join-Path $destination 'Uninstall.cmd') -Destination $root -Force
     Copy-Item -LiteralPath (Join-Path $destination 'Uninstall.ps1') -Destination $root -Force
@@ -113,19 +126,32 @@ try {
     foreach ($name in @('Diagnose.ps1', 'Diagnose.cmd', 'DIAGNOSE.zh.txt')) {
         if (Test-Path -LiteralPath (Join-Path $destination $name)) { Copy-Item -LiteralPath (Join-Path $destination $name) -Destination $root -Force }
     }
-    if (-not $NoShortcut) {
+    # Switch only after the payload, backup and stable entry points are ready.
+    Write-T3Json $statePath @{ product = 'T3'; version = $manifest.version; currentDirectory = $destination; dataDirectory = $data; previousDirectory = $(if ($state -and $state.currentDirectory -ne $destination) { $state.currentDirectory } elseif ($state -and $state.PSObject.Properties['previousDirectory']) { $state.previousDirectory } else { $null }); preUpdateBackup = $backup; port = $Port; tlsPort = $TlsPort; instanceName = $InstanceName; shortcutName = $shortcutName }
+    if (-not $NoShortcut -or $StartMenu -or $ExistingShortcutsOnly) {
         Write-InstallStage 'Creating desktop shortcut'
         try {
             $shell = New-Object -ComObject WScript.Shell
-            $shortcut = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) $shortcutName))
-            $shortcut.TargetPath = Join-Path $destination 'T3.exe'
-            $shortcut.WorkingDirectory = $destination
-            $shortcut.Save()
+            $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) $shortcutName
+            if (-not $NoShortcut -and (-not $ExistingShortcutsOnly -or (Test-Path -LiteralPath $desktopLink))) {
+                Set-T3Shortcut $shell $desktopLink $destination
+            }
+            $menu = Join-Path ([Environment]::GetFolderPath('Programs')) $shortcutName
+            if ($StartMenu) { Set-T3Shortcut $shell $menu $destination }
+            elseif (Test-Path -LiteralPath $menu) {
+                $target = $shell.CreateShortcut($menu).TargetPath
+                if ($target.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { Set-T3Shortcut $shell $menu $destination }
+            }
         } catch { Write-InstallStage ('WARNING: shortcut could not be created; use T3.exe or Start.cmd. ' + $_.Exception.Message) }
     }
     Write-Host "Installed T3 $($manifest.version). Data: $data"
 } finally { $lock.Dispose() }
-if ($Start) { Write-InstallStage 'Starting installed T3'; Start-Process -FilePath (Join-Path $destination 'T3.exe') -WorkingDirectory $destination -WindowStyle Hidden }
+if ($Start) {
+    Write-InstallStage 'Starting installed T3'
+    $launch = @{ FilePath = Join-Path $destination 'T3.exe'; WorkingDirectory = $destination; WindowStyle = 'Hidden' }
+    if ($NoBrowser) { $launch.ArgumentList = '--no-browser' }
+    Start-Process @launch
+}
 Write-InstallStage 'Installation completed'
 } catch {
     Write-InstallStage ('FAILED during ' + $script:installStage + ': ' + $_.Exception.Message)

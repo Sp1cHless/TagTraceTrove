@@ -136,6 +136,12 @@ public final class PairingState {
     public static PairingState claim(String payload) throws Exception {
         return claim(payload, null, null);
     }
+    static void requirePairingPort(String payload, int port) throws Exception {
+        java.net.URI endpoint = new java.net.URI(new JSONObject(payload).getString("endpoint"));
+        if (!"https".equals(endpoint.getScheme()) || endpoint.getPort() != port) {
+            throw new PairingDiagnostics.Failure("DEMO_ENDPOINT_REQUIRED");
+        }
+    }
     public static PairingState claim(String payload, PairingDiagnostics.Trace trace) throws Exception {
         return claim(payload, null, trace);
     }

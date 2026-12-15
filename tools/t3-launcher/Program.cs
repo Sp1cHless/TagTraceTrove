@@ -21,6 +21,7 @@ internal static class Program
     private static int TlsPort = 8766;
     private static string DisplayName = "T3";
     private static string? ManagedDataDirectory;
+    private static string? ManagedInstallRoot;
     private static readonly string RepoRoot =
         AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
     private static readonly string ServerDir = Path.Combine(RepoRoot, "apps", "server");
@@ -75,9 +76,10 @@ internal static class Program
         if (File.Exists(Path.Combine(RepoRoot, "release-manifest.json")) && !File.Exists(installMarker))
         {
             string statePath = Path.Combine(RepoRoot, "installation.json");
+            using var release = System.Text.Json.JsonDocument.Parse(
+                File.ReadAllText(Path.Combine(RepoRoot, "release-manifest.json")));
             if (File.Exists(statePath))
             {
-                using var release = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot, "release-manifest.json")));
                 string? current = LauncherPolicy.InstalledProgramToLaunch(RepoRoot, File.ReadAllText(statePath), release.RootElement.GetProperty("version").GetString()!);
                 if (current != null)
                 {
@@ -86,6 +88,13 @@ internal static class Program
                     Process.Start(launch);
                     return 0;
                 }
+            }
+            else if (release.RootElement.TryGetProperty("setupRequired", out var setupRequired) && setupRequired.ValueKind == System.Text.Json.JsonValueKind.True)
+            {
+                bool chinese = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
+                return Fail(chinese ? "请使用 T3 安装程序" : "Use T3 Setup",
+                    chinese ? "首次安装请运行 Windows Setup.exe。" : "Run the Windows Setup.exe to install T3.",
+                    "This Windows ZIP is an update package.", _startupLogPath);
             }
             var setup = new ProcessStartInfo("powershell.exe")
             {
@@ -318,6 +327,7 @@ internal static class Program
         if (string.IsNullOrWhiteSpace(DisplayName) || DisplayName.Length > 28)
             throw new InvalidOperationException("Invalid instance name.");
         ManagedDataDirectory = data;
+        ManagedInstallRoot = root;
         Environment.SetEnvironmentVariable("T3_DATA_DIR", data);
         string identity = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(data.ToUpperInvariant())));
@@ -613,11 +623,20 @@ internal static class Program
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
         };
-        start.ArgumentList.Add(TsxEntry);
+        start.ArgumentList.Add("--import");
+        start.ArgumentList.Add("tsx");
         start.ArgumentList.Add("src/http/server-cli.ts");
         start.Environment["T3_PORT"] = Port.ToString();
         start.Environment["T3_TLS_PORT"] = TlsPort.ToString();
+        start.Environment["T3_LAUNCHER_CONTROL"] = "1";
+        if (ManagedInstallRoot != null)
+        {
+            start.Environment["T3_MANAGED_INSTALL_ROOT"] = ManagedInstallRoot;
+            start.Environment["T3_MANAGED_PROGRAM"] = RepoRoot;
+            start.Environment["T3_MANAGED_VERSION"] = Path.GetFileName(RepoRoot);
+        }
         if (ManagedDataDirectory != null)
         {
             start.Environment["T3_DATA_DIR"] = ManagedDataDirectory;
@@ -648,6 +667,8 @@ internal static class Program
         LauncherPolicy.ApplyServerEnvironment(start, _lanEnabled, allowMobile);
         try
         {
+            using var maintenance = ManagedInstallRoot == null ? null : File.Open(
+                Path.Combine(ManagedInstallRoot, ".maintenance.lock"), FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite);
             _server = Process.Start(start);
             if (_server == null)
             {
@@ -686,6 +707,17 @@ internal static class Program
     private static void StopServer()
     {
         if (_server == null) { return; }
+        try
+        {
+            if (!_server.HasExited)
+            {
+                _server.StandardInput.WriteLine("stop");
+                _server.StandardInput.Flush();
+                _server.WaitForExit(8000);
+            }
+        }
+        catch (InvalidOperationException) { }
+        catch (IOException) { }
         LauncherPolicy.StopProcessTree(_server);
         _server.Dispose();
         _server = null;

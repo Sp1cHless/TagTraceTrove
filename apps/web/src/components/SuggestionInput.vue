@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { normalizeTag } from '@t3/shared';
 import type { RelationSuggestion } from '@t3/shared';
 import { useI18n } from '../i18n.js';
+import DropdownPanel from './DropdownPanel.vue';
 
 /**
  * Relation autocomplete for editing surfaces. Candidate eligibility and
@@ -384,7 +385,7 @@ onBeforeUnmount(() => {
       @keydown.up.prevent="moveHighlight(-1)"
       @keydown.esc.prevent="closed = true"
     >
-    <ul
+    <DropdownPanel
       v-if="dropdownOpen"
       :id="listId"
       class="suggestion-input__list"
@@ -392,7 +393,7 @@ onBeforeUnmount(() => {
       :style="{ maxHeight: `${listMaxHeight}px` }"
       role="listbox"
     >
-      <li
+      <div
         v-for="(suggestion, index) in suggestions"
         :id="`${listId}-${index}`"
         :key="suggestion.id"
@@ -413,14 +414,14 @@ onBeforeUnmount(() => {
             class="suggestion-input__alias t3-library-text"
           >{{ suggestion.matchedAlias }}</span>
         </button>
-      </li>
-      <li
+      </div>
+      <div
         v-if="suggestions.length === 0 && !loading"
         class="suggestion-input__empty"
       >
         {{ t('suggestion.noMatches') }}
-      </li>
-    </ul>
+      </div>
+    </DropdownPanel>
   </span>
 </template>
 
@@ -452,21 +453,11 @@ onBeforeUnmount(() => {
    keyboard). */
 .suggestion-input .suggestion-input__list--up { top: auto; bottom: calc(100% + 0.25rem); }
 .suggestion-input__list {
-  position: absolute;
   z-index: 50;
   top: calc(100% + 0.25rem);
-  left: 0;
-  display: grid;
-  gap: 0.1rem;
   min-width: 12rem;
   max-width: min(22rem, calc(100vw - 2.5rem));
-  margin: 0;
-  overflow-y: auto;
-  padding: 0.3rem;
-  list-style: none;
-  border: 1px solid var(--border-subtle);
   border-radius: 0.6rem;
-  background: var(--surface);
   box-shadow: 0 0.75rem 2rem rgb(15 23 42 / 14%);
 }
 .suggestion-input__option {

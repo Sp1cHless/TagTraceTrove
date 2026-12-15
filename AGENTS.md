@@ -28,19 +28,19 @@ Before UI work that depends on new database behavior:
 
 Tests must never touch `.data/library.db`. Use isolated in-memory databases for repository behavior and temporary file databases for WAL, backups, migration fixtures, and corruption/doctor tests.
 
+## Verification scope
+
+For ordinary fixes, run one focused test or direct reproduction of the requested behavior. If the change fails, fix it and rerun the same check. If the check cannot run or covers nothing, correct it or choose an equivalent focused check. Report the scope and leave broader manual acceptance to the user. A syntax-only check leaves behavior unverified.
+
+Follow explicit user requests for broader validation. The database-dependent UI steps above, formal release checks below, and suite triage when investigating pooled failures remain in force for their respective tasks.
+
 ## Reading test failures
 
-`pnpm test` and `pnpm test:integration` are separate on purpose. Never run a bare `vitest run`: the default config
-loads `*.integration.test.ts` and the unit files into one pool that is tuned for neither.
+Keep `pnpm test` and `pnpm test:integration` separate. Never use a bare `vitest run`. Concurrent SQLite and jsdom tests may fail under load.
 
-A pool's failure count is not the state of the code. Each integration file opens a real SQLite file, a jsdom window
-and a temp directory, so under a full parallel load the heavy ones miss their timing and fail on assertions nobody
-touched. Measured 2026-10-17: 22 failures across both documented suites, and **one** of them still failed when its
-file ran alone; the other 21 passed alone and also passed in a group of five.
+When investigating failures from a suite run, use `pnpm test:triage` before attributing them to the code. A single focused test failure does not by itself call for both suites. Confirm that the expected tests actually ran and that reports are complete, including isolated reruns. Missing reports, suite startup errors or unexpected zero-test runs leave validation incomplete even if the wrapper exits successfully.
 
-So before investigating or reporting failures, run `pnpm test:triage` — the same two suites, then each failing file
-on its own. Report only the files it marks `RED ALONE`. Do not open twenty pool failures one by one, and never
-present a pool's count as a problem with the code.
+Report failures reproduced in isolation (`RED ALONE` with a matching, readable report). Distinguish inconclusive runs and pool-only symptoms from confirmed regressions. Keep pooled failure counts out of the defect count.
 
 Provider matching must always be user-directed. Common actions should avoid dialogs.
 

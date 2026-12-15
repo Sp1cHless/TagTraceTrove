@@ -20,10 +20,12 @@ try {
     if ($DeleteData -and (Read-Host 'Delete ALL library data and backups? Type DELETE T3 DATA') -cne 'DELETE T3 DATA') { throw 'Data deletion cancelled.' }
     $shortcutName = if ($state.PSObject.Properties['shortcutName']) { [string]$state.shortcutName } else { 'T3.lnk' }
     if ($shortcutName -notmatch '^T3[\p{L}\p{N} _-]*\.lnk$') { throw 'Invalid instance shortcut name.' }
-    $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) $shortcutName
-    if (Test-Path -LiteralPath $shortcutPath) {
-        $shell = New-Object -ComObject WScript.Shell
-        if ($shell.CreateShortcut($shortcutPath).TargetPath.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $shortcutPath }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($folder in @('Desktop', 'Programs')) {
+        $shortcutPath = Join-Path ([Environment]::GetFolderPath($folder)) $shortcutName
+        if ((Test-Path -LiteralPath $shortcutPath) -and $shell.CreateShortcut($shortcutPath).TargetPath.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $shortcutPath
+        }
     }
     $versions = Assert-T3Child (Join-Path $root 'versions') $root
     if (Test-Path -LiteralPath $versions) { Assert-T3Tree $versions $root; Remove-Item -LiteralPath $versions -Recurse -Force }

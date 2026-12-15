@@ -1,6 +1,36 @@
 # T3 发布、安装、更新与卸载
 
-## 普通用户：Windows
+## v1.20.13
+
+2026-12-13 验收通过。[GitHub Release](https://github.com/Sp1cHless/TagTraceTrove/releases/tag/v1.20.13) 的六个附件与本地发行文件的 SHA-256 一致。Windows Demo 更新日志确认从 1.20.10 应用增量包，备份用户目录并重启。安装记录保留 Demo 名称、原数据目录和 8785/8786 端口，安装后的程序清单与发行清单一致。用户确认连接主库的正式 Android 应用升级后运行正常。
+
+| 附件 | SHA-256 |
+|---|---|
+| T3-1.20.13-windows-x64-Setup.exe | `b4dc1ad5313e8c881cedfc481b6d6fadebb08650be510727df9ee690f26eef49` |
+| T3-1.20.13-windows-x64.zip | `0a6acc017453d8801aae566626faa004ff19461d87b5aadde8642099494b190c` |
+| T3-1.20.13-windows-x64-from-1.20.10.zip | `50fda6f7bbf5b6c675eed2d0d199328901c0261c72e17fe823e2e8c2b30e1b83` |
+| T3-1.20.13.apk | `577ff5e232421fd6ed70523fcf737971fcf66d982314affb0b3f3e3ad02b9370` |
+| t3-update.json | `f5976c40a3af374f753fd528e895f1636d916f27fc1fab2484d2b72f60bc3b26` |
+| SHA256SUMS.txt | `34333ef081e5b1bd46accc12d743fa52f4c8f3b619c77003a6581e9bdaf2357b` |
+
+## 正式发布与 Demo 验收
+
+- **源码主库**用于日常使用、功能开发和代码验证。本机网页端口为 8765，手机配对端口为 8766。功能完成后从定版源码通过 **Release.bat** 构建。发行包只携带程序和运行依赖。主库、Demo 资料、图片、登录会话、配对身份和更新备份均留在各自的资料目录。
+- **Windows T3 Demo** 直接使用同一批正式 Setup EXE 和更新 ZIP，用于安装、在线下载、覆盖升级、备份和恢复验证，也用于准备视频卡片素材。本机已有实例使用 8785/8786，在自己的安装根目录通过独立的 data、配对配置、快捷方式和进程锁与主库并行。隔离由正式程序的实例配置实现。将正式 EXE 指向原 Demo 安装根目录，升级继承该实例的资料目录、端口和名称。
+- **手机 T3 Demo** 使用独立的 APK 和应用 ID `com.speechless666.t3.spike.demo`，仅接受 HTTPS 8786 的配对地址，使用独立的配对、离线副本和待同步工作。专包复用选定正式版的冻结 Web 资源及共同的业务实现。Demo 专包名称、应用 ID、配对端口限制与正式 APK 更新入口的限制是隔离所需的差异。其他功能按同一范围验收。正式 `T3` 继续连接主库，Demo APK 只用于测试和录制。
+- **验收范围**。Windows Demo 使用正式产物，其下载、安装和同实例升级结果可以作为该批 Windows 产物的验证依据。升级前后核对库身份、端口、代表性素材与更新前备份，并确认主库监听与配对独立。手机 Demo 可验证配对、离线副本与同步，正式 APK 的原地升级、既有正式离线资料保留以及正式 APK 的 GitHub 更新需要单独验证。验收记录注明产物版本、哈希、实例及测过的范围。阶段结果写入 WORKLOG，接受后的事实进入对应板文档。
+
+### 发布到 GitHub
+
+1. 使用同一次正式构建的四个包。Windows Setup EXE 用于首次安装和手动离线升级。Windows 完整 ZIP 用于在线全量更新。Windows 小 ZIP 用于匹配基础版本的在线更新。正式 Android APK 用于手机在线或手动安装。
+2. 本地核对四个包、签名更新清单和校验和。用 Demo 验证该批需要的安装与资料保留行为，再用与产物版本一致的 `v版本` 标签对应实际构建的源码。将四个包、`t3-update.json` 和 `SHA256SUMS.txt` 一次附到同一个 GitHub Release 草稿，通过后再将其公开并用于 Latest。手机 Demo APK 和试验目录留在本地。
+3. 公开后用 Windows Demo 验证 GitHub 实网更新。验证小包时，Demo 运行的旧版本须与清单中声明的基础版本匹配。验证全量路径时，使用已经支持自动更新、且与小包基础版本不同的独立测试实例。旧 ZIP 安装初次迁入更新体系时，先用 Setup EXE 原地升级。
+
+## 普通用户：Windows Setup
+
+首次安装运行完整的 `T3-版本-windows-x64-Setup.exe`。手动升级时选择现有 T3 安装目录，确认安装器识别出已有安装。可以连接 GitHub 的安装版在「进阶 → 系统 → 软件更新」下载 ZIP 并重启升级，匹配基础版本时优先使用小包。无法连接 GitHub 时使用同一批的完整 Setup EXE。
+
+## 旧版 Windows ZIP 安装和迁移
 
 支持 Windows 10/11 x64。下载并解压 `T3-版本-windows-x64.zip`，双击其中的 **T3.exe**，或 **Install.cmd**。安装完成会创建桌面快捷方式并打开应用，无需安装 Node、.NET、Python、OpenSSL 或开发工具。安装无需管理员权限，不添加开机自启，不自动修改防火墙。应用内操作手册在 `/manual/zh.html` 和 `/manual/en.html`。
 
@@ -35,7 +65,7 @@
 
 如需自定义位置，在解压目录执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -InstallRoot D:\Apps\T3 -Start`。后续更新使用同一个 `InstallRoot`。
 
-### 长期保留第二个演示库
+### 旧版 ZIP 创建和更新演示库
 
 发行包提供 **Install-Demo.cmd**，为该目录创建独立演示实例：桌面快捷方式为 **T3 Demo**，网页地址 `http://127.0.0.1:8785`，手机加密连接端口为 8786。新库为空库，适合公开演示内容、安装版测试和宣传视频。从 1.0.5 起默认就地安装；1.0.4 的 AppData 安装可先退出，再将整个实例的资料与配置迁到指定安装树。
 
@@ -79,7 +109,11 @@ USB 可选入口：发行目录 `Install-Android.cmd -AdbPath D:\platform-tools\
 
 构建电脑需要 Node 22、pnpm 和锁文件中的项目依赖，以及 .NET 10 SDK、JDK 21、Android SDK 与 Build Tools 36.0.0、现有 Release 签名私钥、Python 3.11、SiteProbe 的 `browser` 和 `media` 依赖及 Windows x64 OpenSSL 3（含配套 DLL）。脚本优先检测当前项目环境。可用 `-NodePath`、`-PythonBase`、`-PythonPackages`、`-OpenSslDirectory`、`-JavaHome`、`-AndroidSdk` 指定路径。首次打包可能联网获取 .NET 自包含运行时、Node 的授权说明，以及 Playwright 配套的 Chromium 和 Firefox。`-NodeLicenseFile` 可指定 Node 安装包自带的 LICENSE。`-BrowserDirectory` 可复用与已安装 Playwright 版本匹配的浏览器目录。
 
-产物位于 `.releases/版本/`：签名 APK、Windows ZIP、安装说明、USB 安装脚本、发布元数据和 `SHA256SUMS.txt`。桌面 ZIP 包含自包含 .NET 启动器、Node 原生依赖、便携 Python、SiteProbe 内置规则、Chromium、Firefox 与 OpenSSL。ZIP 中不包含个人库、配对私钥、网站登录资料、抓取导出、Android 签名私钥或调试报告。`launcher-build` 与展开的桌面目录是本地中间产物，不需要上传。
+产物位于 `.releases/版本/`。Windows Setup EXE 由 Inno Setup 编译并内置完整 Windows ZIP，另有 Windows 小更新 ZIP、正式签名 APK、签名更新清单和 `SHA256SUMS.txt`。可以用 `-PatchBaseVersion` 指定已有的冻结 Windows 基础版本。构建器会在缺少可用基线或小包无体积收益时省略小包，按四包流程发布前核对该附件。桌面 ZIP 包含自包含 .NET 启动器、Node 原生依赖、便携 Python、SiteProbe 内置规则、Chromium、Firefox 与 OpenSSL。`launcher-build` 与展开的桌面目录留作本地中间产物。
+
+可用 `-InnoCompiler` 指定 `ISCC.exe`、用 `-UpdateSigningKey` 指定更新清单的私钥。更新清单签名密钥和 Android APK 签名密钥分别保存在构建机的签名目录。
+
+手机 Demo APK 由 `tools/release/build-demo-apk.ps1 -BaseVersion 版本` 从已核验的正式 APK 生成。其输出和记录位于 `.releases/版本-demo/`。此步骤单独预留递增版本和 Android versionCode，保持根 `release.json` 的正式配置。
 
 桌面和 APK 使用同一次 Web 构建；发布清单记录输入源码指纹、版本、APK 签名及文件哈希。构建期间输入改变则拒绝发布。缺少签名或签名变化会失败，不创建新私钥、不退回 debug。签名备份见 `spikes/001-android-webview-shell/RELEASE.md`。
 

@@ -90,19 +90,25 @@ public class MainActivity extends BridgeActivity {
         }, 8_000);
     }
     public void showPairingDialog() {
-        EditText input = new EditText(this); input.setHint("Paste desktop pairing payload (fallback)"); input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        new AlertDialog.Builder(this).setTitle("Pair encrypted T3 connection").setMessage("Scan the desktop Settings QR. Camera is used only for this explicit scan. Re-pairing does not delete your offline copy or queued edits.")
-            .setView(input).setPositiveButton("Scan QR",(dialog,which) -> {
+        EditText input = new EditText(this); input.setHint("也可以在这里粘贴完整的配对内容"); input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        new AlertDialog.Builder(this).setTitle("连接电脑端 T3").setMessage("请在电脑端 T3 的设置中生成配对二维码。相机仅用于扫码，重新配对会保留离线副本和待同步改动。")
+            .setView(input).setPositiveButton("扫码配对",(dialog,which) -> {
                 scanTrace = PairingDiagnostics.start("camera"); scanTrace.stage("scan");
-                try { scanner.launch(new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setPrompt("Scan desktop T3 pairing QR")); }
+                try { scanner.launch(new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setPrompt("请扫描电脑端 T3 的配对二维码")); }
                 catch (Exception error) { showPairingFailure(scanTrace, scanTrace.fail(error)); scanTrace = null; }
             })
-            .setNeutralButton("Use pasted payload",(dialog,which) -> claim(input.getText().toString())).setNegativeButton("Cancel",null).show();
+            .setNeutralButton("粘贴配对",(dialog,which) -> claim(input.getText().toString())).setNegativeButton("取消",null).show();
     }
     private void claim(String payload) {
         claim(payload, PairingDiagnostics.start("paste"));
     }
     private void claim(String payload, PairingDiagnostics.Trace trace) {
+        int demoPort = getResources().getInteger(R.integer.t3_demo_pairing_port);
+        if (demoPort != 0) {
+            trace.stage("qr_endpoint");
+            try { PairingState.requirePairingPort(payload, demoPort); }
+            catch (Exception error) { showPairingFailure(trace, trace.fail(error)); return; }
+        }
         PairingState loaded;
         trace.stage("vault_read");
         try { loaded = new PairingVault(this).load(); trace.passed("vault_read"); }
@@ -113,10 +119,10 @@ public class MainActivity extends BridgeActivity {
             if (previous != null) {
                 // Check foreign identity before showing any replacement action or sending a claim.
                 PairingState.validateReplacement(payload, previous, true);
-                new AlertDialog.Builder(this).setTitle("Confirm replacement pairing")
-                    .setMessage("Trust only a new QR generated on your desktop for the same library. Add this address and renew this device's authorization? Addresses already paired (for other Wi-Fi networks), the offline copy and queued edits stay intact; normal same-library reconnect can resume synchronization. If the library identity differs, keep this connection and export queued work first.")
-                    .setPositiveButton("Add address; keep offline work", (d,w) -> claimConfirmed(payload, previous, trace))
-                    .setNegativeButton("Keep current pairing", (d,w) -> trace.finish("cancelled"))
+                new AlertDialog.Builder(this).setTitle("更新当前资料库的连接？")
+                    .setMessage("请确认二维码由你信任的电脑刚刚生成。继续后会添加连接地址并更新手机授权，保留原有地址、离线副本和待同步改动。 If the library identity differs, keep this connection and export queued work first.")
+                    .setPositiveButton("更新连接", (d,w) -> claimConfirmed(payload, previous, trace))
+                    .setNegativeButton("保留原配对", (d,w) -> trace.finish("cancelled"))
                     .setOnCancelListener(d -> trace.finish("cancelled")).show(); return;
             }
             // An unreadable vault self-heals here: the fresh claim simply overwrites it.
@@ -126,13 +132,19 @@ public class MainActivity extends BridgeActivity {
                 && String.valueOf(e.getMessage()).startsWith("Different library");
             String failureCode = trace.fail(foreignLibrary ? new PairingDiagnostics.Failure("DIFFERENT_LIBRARY") : e);
             if (!foreignLibrary) { showPairingFailure(trace, failureCode); return; }
-            AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Re-pair refused")
-                .setMessage("Re-pair refused: different library or unreadable saved authorization. Keep your offline copy and queued edits; export queued work before choosing a separate library."
-                    + (foreignLibrary ? "\n\nThe QR belongs to another library. You may explicitly forget this device's saved pairing and pair that library instead; what this device stored for the old library stays on disk but can never synchronize again."
-                    : ""))
-                .setPositiveButton("Keep current pairing", null);
-            if (foreignLibrary) builder.setNegativeButton("Forget pairing; pair the new library", (d,w) -> { new PairingVault(this).clear(); claimConfirmed(payload, null, PairingDiagnostics.start("paste")); });
-            builder.show();
+            new AlertDialog.Builder(this).setTitle("二维码属于另一个资料库")
+                .setMessage("已保留原配对。请在原资料库生成新二维码。\n\n切换后，原库的离线副本仍在手机上，但无法再同步。请先同步或导出待处理的改动。")
+                .setPositiveButton("保留原配对", null)
+                .setNeutralButton("复制诊断", (d,w) -> copyPairingDiagnostics())
+                .setNegativeButton("切换资料库…", (d,w) ->
+                    new AlertDialog.Builder(this).setTitle("确定忘记原配对？")
+                        .setMessage("即使新配对失败，原授权也会从手机移除。请确认已同步或导出原库的改动。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("忘记并切换", (dialog,which) -> {
+                            new PairingVault(this).clear();
+                            claimConfirmed(payload, null, PairingDiagnostics.start("paste"));
+                        }).show())
+                .show();
         }
     }
     private void claimConfirmed(String payload, PairingState previous, PairingDiagnostics.Trace trace) {
@@ -145,7 +157,7 @@ public class MainActivity extends BridgeActivity {
                 if (stored == null || !paired.libraryId.equals(stored.libraryId) || !paired.deviceId.equals(stored.deviceId) || !paired.token.equals(stored.token)
                     || !paired.pin.equals(stored.pin) || !stored.transport.endpoint.equals(paired.transport.endpoint)) throw new SecurityException("Pairing readback failed");
                 trace.passed("vault_readback"); trace.finish("success");
-                runOnUiThread(() -> { new AlertDialog.Builder(this).setMessage("Encrypted connection paired. Offline work was kept.").setPositiveButton("OK",(d,w) -> bridge.getWebView().reload()).show(); });
+                runOnUiThread(() -> { new AlertDialog.Builder(this).setMessage("配对成功，即将进入资料库。").setPositiveButton("进入资料库",(d,w) -> bridge.getWebView().reload()).show(); });
             }
             catch (Exception e) {
                 String code = trace.fail(e); runOnUiThread(() -> showPairingFailure(trace, code));
@@ -153,11 +165,13 @@ public class MainActivity extends BridgeActivity {
         });
     }
     private void showPairingFailure(PairingDiagnostics.Trace trace, String code) {
-        new AlertDialog.Builder(this).setTitle("配对失败 · " + code)
-            .setMessage(PairingDiagnostics.explanation(code) + "\n\n诊断编号：" + trace.id() + "\n离线副本和待同步改动已保留。")
-            .setNeutralButton("复制诊断", (dialog, which) -> {
-                android.content.ClipboardManager clipboard = (android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("T3 pairing diagnostics", PairingDiagnostics.snapshot().toString()));
-            }).setPositiveButton("确定", null).show();
+        new AlertDialog.Builder(this).setTitle("配对失败")
+            .setMessage(PairingDiagnostics.explanation(code) + "\n\n离线副本和待同步改动已保留。\n\n错误代码：" + code + "\n诊断编号：" + trace.id())
+            .setNeutralButton("复制诊断", (dialog, which) -> copyPairingDiagnostics())
+            .setPositiveButton("确定", null).show();
+    }
+    private void copyPairingDiagnostics() {
+        android.content.ClipboardManager clipboard = (android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("T3 配对诊断", PairingDiagnostics.snapshot().toString()));
     }
 }

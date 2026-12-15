@@ -8,6 +8,10 @@
 
 ## 1. Delivered product surface
 
+### Installer and GitHub updates (1.20.13, 2026-12-13)
+
+Windows Demo upgraded from 1.20.10 to 1.20.13 using the 46,707,501-byte patch. Its log records a full data backup and restart. The owner also confirmed the production Android update on the phone paired with the main library. See [release assets and acceptance](release-installation.md#v12013) and [mobile acceptance](mobile.md#v12013).
+
 ### Independent installed libraries (1.0.8 acceptance, 2026-10-13)
 
 The 1.0.8 Demo acceptance used **`D:/Project/T3-1.0.4-windows-x64/TagTraceTrove`**, running Release **1.0.8**. The outer

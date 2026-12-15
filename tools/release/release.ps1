@@ -9,12 +9,16 @@ param(
     [string]$JavaHome,
     [string]$AndroidSdk,
     [string]$BrowserDirectory,
+    [string]$InnoCompiler,
+    [string]$UpdateSigningKey,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PatchBaseVersion,
     [switch]$KeepVersion
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'lifecycle.ps1')
 . (Join-Path $PSScriptRoot 'version.ps1')
+. (Join-Path $PSScriptRoot 'windows-assets.ps1')
 $repo = Get-T3FullPath (Join-Path $PSScriptRoot '../..')
 $releaseRoot = Assert-T3Child (Join-Path $repo '.releases') $repo
 New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
@@ -36,6 +40,11 @@ if (-not $NodePath) {
     }
 }
 if (-not $NodePath) { throw 'Install a compatible Node runtime and project dependencies first.' }
+$InnoCompiler = Resolve-T3InnoCompiler $InnoCompiler
+if (-not $UpdateSigningKey) { $UpdateSigningKey = Join-Path $env:USERPROFILE '.t3/signing/update-signing.pem' }
+if (-not (Test-Path -LiteralPath $UpdateSigningKey -PathType Leaf)) { throw 'The T3 software update signing key is missing.' }
+& $NodePath (Join-Path $PSScriptRoot 'sign-update.mjs') $UpdateSigningKey
+if ($LASTEXITCODE -ne 0) { throw 'T3 update signing key verification failed.' }
 if (-not $PythonBase) {
     $venv = Get-Content -LiteralPath (Join-Path $repo 'siteprobe/.venv/pyvenv.cfg')
     $PythonBase = (($venv | Where-Object { $_ -match '^home = ' }) -replace '^home = ', '').Trim()
@@ -76,7 +85,7 @@ function Copy-T3Tree([string]$Source, [string]$Destination, [string[]]$Exclude =
 function Get-T3InputFingerprint {
     $lines = foreach ($relative in @('release.json', 'pnpm-lock.yaml', 'apps/server/package.json', 'packages/shared/package.json', 'docs/release-installation.md', 'apps/web/src', 'apps/web/public', 'apps/web/index.html', 'apps/web/vite.config.ts', 'apps/server/src', 'packages/shared/src', 'tools/release', 'tools/t3-launcher/Program.cs', 'tools/t3-launcher/LauncherPolicy.cs', 'tools/t3-launcher/T3Launcher.csproj', 'spikes/001-android-webview-shell/android/app/src', 'spikes/001-android-webview-shell/android/app/build.gradle', 'siteprobe/src', 'siteprobe/adapters/builtin')) {
         foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repo $relative) -Recurse -File | Sort-Object FullName) {
-            if ($file.FullName -match '__pycache__|[\\/]android[\\/]app[\\/]src[\\/]main[\\/]assets[\\/]') { continue }
+            if ($file.Extension -eq '.log' -or $file.FullName -match '__pycache__|[\\/]android[\\/]app[\\/]src[\\/]main[\\/]assets[\\/]') { continue }
             $file.FullName.Substring($repo.Length) + ':' + (Get-FileHash -LiteralPath $file.FullName).Hash
         }
     }
@@ -169,7 +178,7 @@ try {
     }
     # Minimal portable configuration; do not inherit the builder's absolute OpenSSL config path.
     [IO.File]::WriteAllText((Join-Path $opensslTarget 'openssl.cnf'), '[req]' + "`n" + 'distinguished_name=req_distinguished_name' + "`n" + '[req_distinguished_name]' + "`n")
-    foreach ($name in @('Install.ps1', 'Install.cmd', 'Install-Demo.cmd', 'Start.ps1', 'Start.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'lifecycle.ps1', 'WindowsPathPolicy.cs', 'Diagnose.ps1', 'Diagnose.cmd', 'DIAGNOSE.zh.txt')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $desktop }
+    foreach ($name in @('Install.ps1', 'Install.cmd', 'Install-Demo.cmd', 'Start.ps1', 'Start.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'lifecycle.ps1', 'WindowsPathPolicy.cs', 'Apply-WindowsPackage.ps1', 'Diagnose.ps1', 'Diagnose.cmd', 'DIAGNOSE.zh.txt')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $desktop }
     Copy-Item -LiteralPath (Join-Path $repo 'docs/release-installation.md') -Destination (Join-Path $desktop 'INSTALL.md')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install-Android.ps1') -Destination $output
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install-Android.cmd') -Destination $output
@@ -182,11 +191,35 @@ try {
         if ($relative.Length -gt 145) { throw "Release payload path is too long for ordinary Windows extraction: $relative" }
         $files[$relative] = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
     }
-    Write-T3Json (Join-Path $desktop 'release-manifest.json') @{ product = 'T3'; platform = 'win-x64'; version = $config.version; sourceSha256 = $fingerprint; files = $files }
+    Write-T3Json (Join-Path $desktop 'release-manifest.json') @{ product = 'T3'; platform = 'win-x64'; version = $config.version; sourceSha256 = $fingerprint; setupRequired = $true; files = $files }
     Write-T3Json (Join-Path $output 'release.json') @{ product = 'T3'; version = $config.version; windowsContentDirectory = 'TagTraceTrove'; sourceSha256 = $fingerprint; androidApplicationId = $config.androidApplicationId; androidVersionCode = $config.androidVersionCode; androidSignerSha256 = $config.androidSignerSha256; apkSha256 = (Get-FileHash -LiteralPath $apk).Hash.ToLowerInvariant(); nodeVersion = (& $NodePath --version); createdAtUtc = [DateTime]::UtcNow.ToString('o') }
-    Write-Host '[6/6] Create Windows ZIP and SHA256SUMS'
+    Write-Host '[6/6] Create Windows ZIP, installer, update packages and checksums'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($desktop, (Join-Path $output ('T3-' + $config.version + '-windows-x64.zip')), [IO.Compression.CompressionLevel]::Optimal, $true)
+    Add-Type -AssemblyName System.IO.Compression
+    $windowsZip = Join-Path $output ('T3-' + $config.version + '-windows-x64.zip')
+    [IO.Compression.ZipFile]::CreateFromDirectory($desktop, $windowsZip, [IO.Compression.CompressionLevel]::Optimal, $true)
+    $zipAsset = Get-T3UpdateAsset $windowsZip
+    $windowsSetup = Join-Path $output ('T3-' + $config.version + '-windows-x64-Setup.exe')
+    Invoke-T3Tool $InnoCompiler @('/Qp', ('/DReleaseVersion=' + $config.version), ('/DWindowsZip=' + $windowsZip),
+        ('/DZipSHA256=' + $zipAsset.sha256), ('/DOutputPath=' + $output), (Join-Path $PSScriptRoot 'T3Setup.iss')) $PSScriptRoot
+    $windowsAssets = @{ zip = $zipAsset; setup = Get-T3UpdateAsset $windowsSetup }
+    $patch = New-T3WindowsPatch $releaseRoot $output $desktop $config.version $files $PatchBaseVersion
+    if ($patch) {
+        $patchAsset = Get-T3UpdateAsset $patch.Path
+        if ($patchAsset.bytes -lt $zipAsset.bytes) {
+            $patchAsset.baseVersion = $patch.BaseVersion
+            $windowsAssets.patch = $patchAsset
+        } else { Remove-Item -LiteralPath (Assert-T3Child $patch.Path $output) }
+    }
+    $feedInput = Join-Path $output 'launcher-build/update-feed-input.json'
+    Write-T3Json $feedInput @{
+        format = 1; product = 'T3'; version = $config.version; windows = $windowsAssets
+        android = @{ apk = Get-T3UpdateAsset $apk; applicationId = $config.androidApplicationId;
+            versionCode = $config.androidVersionCode; signerSha256 = $config.androidSignerSha256 }
+    }
+    Invoke-T3Tool $NodePath @((Join-Path $PSScriptRoot 'sign-update.mjs'), $UpdateSigningKey, $feedInput,
+        (Join-Path $output 't3-update.json')) $repo
+    if ((Get-T3InputFingerprint) -ne $fingerprint) { throw 'Release inputs changed during packaging. Rerun from a stable checkout.' }
     $checksums = foreach ($file in Get-ChildItem -LiteralPath $output -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name) { (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() + '  ' + $file.Name }
     [IO.File]::WriteAllLines((Join-Path $output 'SHA256SUMS.txt'), [string[]]$checksums)
     $success = $true

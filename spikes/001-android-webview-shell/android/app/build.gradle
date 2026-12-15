@@ -1,6 +1,9 @@
 apply plugin: 'com.android.application'
 
 def t3Release = new groovy.json.JsonSlurper().parse(file('../../../../release.json'))
+def demoAssets = providers.gradleProperty('t3DemoAssets')
+def demoVersion = providers.gradleProperty('t3DemoVersion')
+def demoVersionCode = providers.gradleProperty('t3DemoVersionCode')
 
 // Private signing material lives outside the checkout. CI may override each
 // value through its secret environment; missing credentials never fall back
@@ -17,7 +20,19 @@ def releaseStorePassword = signingValue('T3_ANDROID_STORE_PASSWORD', 'storePassw
 def releaseKeyAlias = signingValue('T3_ANDROID_KEY_ALIAS', 'keyAlias')
 def releaseKeyPassword = signingValue('T3_ANDROID_KEY_PASSWORD', 'keyPassword')
 gradle.taskGraph.whenReady { graph ->
-    if (graph.allTasks.any { it.project == project && it.name.toLowerCase().contains('release') }
+    def appTasks = graph.allTasks.findAll { it.project == project }.collect { it.name.toLowerCase(java.util.Locale.ROOT) }
+    def buildsRelease = appTasks.any { it.contains('release') }
+    def buildsDemo = appTasks.any { it.contains('demo') }
+    if (demoAssets.present && gradle.startParameter.taskNames != [':app:assembleDemo']) {
+        throw new GradleException('Demo assets are only for a standalone Demo build.')
+    }
+    if (buildsDemo && (!demoAssets.present || !file(demoAssets.get()).isDirectory()
+        || !demoVersion.present || !(demoVersion.get() ==~ /\d+\.\d+\.\d+/)
+        || !demoVersionCode.present || !demoVersionCode.get().isInteger()
+        || demoVersionCode.get().toInteger() <= (t3Release.androidVersionCode as int))) {
+        throw new GradleException('Build Demo through tools/release/build-demo-apk.ps1 to reserve its identity and assets.')
+    }
+    if ((buildsRelease || buildsDemo)
         && (!releaseStorePath || !new File(releaseStorePath).isFile() || !releaseStorePassword || !releaseKeyAlias || !releaseKeyPassword)) {
         throw new GradleException('Release signing is missing. Configure T3_ANDROID_SIGNING_PROPERTIES or the T3_ANDROID_* signing environment variables. Never use the debug key for distribution.')
     }
@@ -32,6 +47,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode t3Release.androidVersionCode as int
         versionName t3Release.version
+        resValue 'integer', 't3_demo_pairing_port', '0'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -58,6 +74,31 @@ android {
             signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+        demo {
+            initWith release
+            matchingFallbacks = ['release']
+            applicationIdSuffix '.demo'
+            resValue 'string', 'app_name', 'T3 Demo'
+            resValue 'string', 'title_activity_main', 'T3 Demo'
+            resValue 'string', 'package_name', 'com.speechless666.t3.spike.demo'
+            resValue 'string', 'custom_url_scheme', 'com.speechless666.t3.spike.demo'
+            resValue 'integer', 't3_demo_pairing_port', '8786'
+        }
+    }
+    if (demoAssets.present) {
+        sourceSets.main.assets.setSrcDirs([])
+        sourceSets.demo.assets.srcDir(demoAssets.get())
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType('demo')) { variant ->
+        if (demoVersion.present && demoVersionCode.present) {
+            variant.outputs.each { output ->
+                output.versionName.set(demoVersion.get())
+                output.versionCode.set(demoVersionCode.map { it.toInteger() })
+            }
         }
     }
 }

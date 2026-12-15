@@ -4139,6 +4139,7 @@ onUnmounted(() => {
           :api="api"
           :store="offlineStore"
           :initial-tab="nativePairingRequired ? 'system' : 'tags'"
+          :pending-work="props.offlineState?.pendingCount ?? 0"
           :offline-copy-revision="props.offlineState?.offlineCopyRevision ?? null"
           :online="!nativePairingRequired && props.offlineState?.mode !== 'offline' && props.offlineState?.connectionPhase !== 'no-copy'"
           @back="closeAdvanced"

@@ -12,6 +12,7 @@ import { localPrivateAddresses, type LocalPrivateAddress } from './local-address
 export interface PairedApiServersOptions {
   database: T3Database;
   fetch?: (request: Request) => Response | Promise<Response>;
+  desktopUpdate?: (request: Request, origin: string) => Promise<Response | undefined>;
   assetRoot: string;
   configDirectory: string;
   advertisedHost: string;
@@ -51,6 +52,8 @@ export async function startPairedApiServers(options: PairedApiServersOptions) {
   const forbidden = () => Response.json({ error: { code: 'FORBIDDEN', message: 'Use the local desktop Settings' } }, { status: 403 });
   try {
     const desktop = serve({ hostname: '127.0.0.1', port: options.desktopPort ?? 0, fetch: async request => {
+      const update = await options.desktopUpdate?.(request, origin);
+      if (update) return update;
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/api/pairing/')) return app.fetch(request);
       // Host guards DNS rebinding; Origin + unpredictable header guards CSRF. No CORS on administration.

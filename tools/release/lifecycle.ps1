@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Setup can inherit PSModulePath from PowerShell 7. Prefer the host's own cmdlets.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath
 if (-not ('T3Paths.WindowsPathPolicy' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'WindowsPathPolicy.cs')
 }
@@ -23,11 +25,41 @@ function Assert-T3Stopped([string]$Root, [int]$BootstrapPid = 0) {
     }
     foreach ($process in Get-CimInstance Win32_Process) {
         if ($BootstrapPid -and $process.ProcessId -eq $BootstrapPid) { continue }
+        if ($process.ExecutablePath -and [IO.Path]::GetDirectoryName($process.ExecutablePath) -eq $Root -and
+            $process.Name -match '^(unins\d{3}\.exe|T3-\d+\.\d+\.\d+-windows-x64-Setup\.exe)$') { continue }
         if (($process.ExecutablePath -and $process.ExecutablePath.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase)) -or
             ($process.Name -eq 'node.exe' -and $process.CommandLine -and $process.CommandLine.IndexOf($Root + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
             throw 'T3 is running. Exit it from the tray before installing, updating or uninstalling.'
         }
     }
+}
+function Stop-T3Installed([string]$Root, $State) {
+    $current = Assert-T3Child $State.currentDirectory (Join-Path $Root 'versions')
+    $exe = Join-Path $current 'T3.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return }
+    try { Assert-T3Stopped $Root; return } catch { }
+    $signal = Start-Process -FilePath $exe -ArgumentList '--exit' -WorkingDirectory $current -WindowStyle Hidden -PassThru
+    if (-not $signal.WaitForExit(10000) -or $signal.ExitCode -ne 0) { throw 'Could not request that T3 exit.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(35)
+    do {
+        try { Assert-T3Stopped $Root; return } catch { if ([DateTime]::UtcNow -ge $deadline) { throw } }
+        Start-Sleep -Milliseconds 350
+    } while ($true)
+}
+function Set-T3Shortcut($Shell, [string]$Path, [string]$ProgramDirectory) {
+    $shortcut = $Shell.CreateShortcut($Path)
+    $shortcut.TargetPath = Join-Path $ProgramDirectory 'T3.exe'
+    $shortcut.WorkingDirectory = $ProgramDirectory
+    $shortcut.Save()
+}
+function Get-T3StreamSha256([IO.Stream]$Stream) {
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($Stream)).Replace('-','').ToLowerInvariant() }
+    finally { $algorithm.Dispose() }
+}
+function Get-T3FileSha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try { return Get-T3StreamSha256 $stream } finally { $stream.Dispose() }
 }
 function Assert-T3Tree([string]$Path, [string]$Parent) {
     $null = Assert-T3Child $Path $Parent
@@ -44,7 +76,7 @@ function Read-T3Manifest([string]$Source, [scriptblock]$Progress) {
         $index++
         if ($Progress -and ($index -eq 1 -or $index % 250 -eq 0 -or $index -eq $files.Count)) { & $Progress $index $files.Count $file.Name }
         $path = Assert-T3Child (Join-Path $Source $file.Name) $Source
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $file.Value) { throw "Release file is missing or damaged: $($file.Name)" }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-T3FileSha256 $path) -ne $file.Value) { throw "Release file is missing or damaged: $($file.Name)" }
     }
     return $manifest
 }

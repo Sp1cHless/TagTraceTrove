@@ -51,6 +51,40 @@ public class PairedTransportPlugin extends Plugin {
         if (getActivity() instanceof MainActivity) ((MainActivity)getActivity()).markPageBooted();
         pairingExecutor.execute(() -> { try { PairingState state = new PairingVault(getContext()).load(); JSObject result = new JSObject(); result.put("paired",state != null); if (state != null) result.put("libraryId",state.libraryId); call.resolve(result); } catch (Exception e) { call.reject("Pairing storage invalid; pair again without clearing offline work"); } });
     }
+    @PluginMethod public void updateVersion(PluginCall call) {
+        if (getContext().getResources().getInteger(R.integer.t3_demo_pairing_port) != 0) {
+            call.reject("T3 Demo is updated with the dedicated Demo APK");
+            return;
+        }
+        try {
+            android.content.pm.PackageInfo info = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            long code = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+            JSObject result = new JSObject();
+            result.put("version", info.versionName);
+            result.put("versionCode", code);
+            call.resolve(result);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) { call.reject("T3 version unavailable"); }
+    }
+    @PluginMethod public void openUpdateApk(PluginCall call) {
+        if (getContext().getResources().getInteger(R.integer.t3_demo_pairing_port) != 0) {
+            call.reject("T3 Demo is updated with the dedicated Demo APK");
+            return;
+        }
+        String document = getBridge().getAppUrl();
+        String version = call.getString("version", "");
+        if (document == null || !(document.startsWith("https://localhost/") || document.equals("https://localhost"))
+            || !version.matches("[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}")) {
+            call.reject("Invalid update request");
+            return;
+        }
+        String url = "https://github.com/Sp1cHless/TagTraceTrove/releases/download/v" + version + "/T3-" + version + ".apk";
+        getActivity().runOnUiThread(() -> {
+            try {
+                getActivity().startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                call.resolve();
+            } catch (android.content.ActivityNotFoundException e) { call.reject("No browser can open the APK download"); }
+        });
+    }
     @PluginMethod public void diagnostics(PluginCall call) {
         String document = getBridge().getAppUrl();
         if (document == null || !(document.startsWith("https://localhost/") || document.equals("https://localhost"))) { call.reject("Untrusted document"); return; }

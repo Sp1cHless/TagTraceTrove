@@ -66,6 +66,7 @@ public final class PairingDiagnostics {
         for (Throwable e : causes) {
             if (e instanceof javax.net.ssl.SSLException || e instanceof java.security.cert.CertificateException) return "TLS_VALIDATION_FAILED";
         }
+        if (stage.equals("scan")) return "SCANNER_FAILED";
         if (stage.startsWith("vault_")) return "PAIRING_STORAGE_FAILED";
         for (Throwable e : causes) {
             if (e instanceof java.net.SocketTimeoutException) return "NETWORK_TIMEOUT";
@@ -79,23 +80,27 @@ public final class PairingDiagnostics {
     }
     public static String explanation(String code) {
         switch (code) {
-            case "QR_EXPIRED": return "二维码按手机当前时间已过期；请核对手机和电脑时间，再生成新二维码。";
-            case "QR_INCOMPATIBLE": return "二维码协议与当前 APP 不兼容，请核对两端版本。";
-            case "INVALID_QR": return "二维码内容或连接地址不符合配对格式。";
+            case "SCANNER_FAILED": return "无法打开扫码界面。请检查相机权限，也可以粘贴配对内容。";
+            case "QR_EXPIRED": return "二维码已过期。请核对手机和电脑的时间，再生成新二维码。";
+            case "QR_INCOMPATIBLE": return "两端的配对协议不兼容。请更新手机和电脑上的 T3，再生成新二维码。";
+            case "INVALID_QR": return "无法识别配对内容。请扫描电脑端 T3 设置中的二维码，或粘贴完整的配对内容。";
             case "DIFFERENT_LIBRARY": return "二维码属于另一个资料库，已保留当前配对。";
-            case "TLS_CERTIFICATE_EXPIRED": case "TLS_CERTIFICATE_NOT_YET_VALID":
-                return "电脑证书不在有效期内，请核对两端时间和电脑证书状态。";
-            case "TLS_VALIDATION_FAILED": return "电脑证书校验失败；可能是指纹不符或 TLS 握手失败。";
-            case "NETWORK_TIMEOUT": return "连接电脑或读取响应超时，请检查两端网络及电脑防火墙。";
-            case "CONNECTION_FAILED": case "NETWORK_IO_FAILED": case "ADDRESS_UNRESOLVED":
-                return "无法完成到二维码中电脑地址的连接，请检查地址、网络及电脑防火墙。";
-            case "PAIRING_STORAGE_FAILED": return "手机无法读取或保存配对信息；离线资料仍保留。";
-            case "CLAIM_CODE_UNAVAILABLE": return "电脑拒绝了配对码：可能已过期、已使用或已失效。请生成新二维码。";
-            case "CLAIM_LIBRARY_MISMATCH": case "LIBRARY_CHANGED": return "电脑返回的资料库身份与二维码不一致。";
-            case "CLAIM_INVALID_REQUEST": case "CLAIM_HTTP_REJECTED": return "电脑拒绝领取授权，请对照同一诊断编号的电脑日志。";
-            case "VERIFY_HTTP_REJECTED": return "授权已领取，但电脑未通过后续授权验证。";
-            case "INVALID_SERVER_RESPONSE": return "电脑返回的配对响应格式不符合协议。";
-            default: return "配对过程失败，请复制诊断查看具体阶段。";
+            case "DEMO_ENDPOINT_REQUIRED": return "请扫描电脑端 T3 Demo 的配对二维码。T3 Demo 使用 8786 端口。";
+            case "TLS_CERTIFICATE_EXPIRED": return "电脑证书已过期。请核对两端时间，检查电脑端证书有效期。";
+            case "TLS_CERTIFICATE_NOT_YET_VALID": return "电脑证书尚未生效。请核对手机和电脑的日期与时间后重试。";
+            case "TLS_VALIDATION_FAILED": return "无法验证加密连接。请确认连接的是自己的电脑，在该电脑上重新生成二维码再试。";
+            case "NETWORK_TIMEOUT": return "等待电脑响应超时。请确认两端在同一局域网，电脑未休眠，防火墙允许 T3 连接。";
+            case "CONNECTION_FAILED": return "无法连接电脑。请打开电脑端 T3，确认已允许手机连接，再生成新二维码。";
+            case "NETWORK_IO_FAILED": return "与电脑通信时出错。请检查无线网络是否稳定，再扫描新二维码。";
+            case "ADDRESS_UNRESOLVED": return "手机无法解析电脑地址。请连接电脑所在的局域网，重新生成二维码。";
+            case "PAIRING_STORAGE_FAILED": return "手机无法保存或读取加密授权。请检查剩余存储空间，重启手机后再试。请勿清除应用数据。";
+            case "CLAIM_CODE_UNAVAILABLE": return "配对码已失效或已使用。请在电脑上生成新二维码并立即扫描。";
+            case "CLAIM_LIBRARY_MISMATCH": case "LIBRARY_CHANGED": return "电脑返回的资料库与二维码不一致。请确认电脑打开了正确的资料库，重新生成二维码。";
+            case "CLAIM_INVALID_REQUEST": return "电脑无法识别配对请求。请核对两端版本并扫描新二维码。";
+            case "CLAIM_HTTP_REJECTED": return "电脑拒绝了配对请求。请确认电脑允许手机连接，再生成新二维码。";
+            case "VERIFY_HTTP_REJECTED": return "已取得授权，但验证未通过。请检查电脑端的设备授权状态，再扫描新二维码。";
+            case "INVALID_SERVER_RESPONSE": return "无法识别电脑返回的配对信息。请核对两端版本，仍失败时请复制诊断。";
+            default: return "暂时无法完成配对。请复制诊断，反馈时附上诊断编号。";
         }
     }
     public static final class Trace {

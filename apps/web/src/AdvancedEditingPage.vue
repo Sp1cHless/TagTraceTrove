@@ -24,6 +24,7 @@ import SuggestionInput from './components/SuggestionInput.vue';
 import SourceMaintenancePanel from './SourceMaintenancePanel.vue';
 import { useArmableAction } from './armable.js';
 import OfflineLibrarySettings from './components/OfflineLibrarySettings.vue';
+import SoftwareUpdateSettings from './components/SoftwareUpdateSettings.vue';
 import type { SnapshotStore } from './offline/snapshot-store.js';
 import {
   createBackup,
@@ -44,7 +45,7 @@ import { browserCompatibilityReport } from './browser-compat.js';
 import { copyText } from './clipboard.js';
 import { readNativePairingDiagnostics } from './pairing-diagnostics.js';
 
-const props = defineProps<{ api: GalleryApi; store: SnapshotStore; online: boolean; offlineCopyRevision?: string | null; initialTab?: Tab }>();
+const props = defineProps<{ api: GalleryApi; store: SnapshotStore; online: boolean; offlineCopyRevision?: string | null; initialTab?: Tab; pendingWork?: number }>();
 const emit = defineEmits<{
   back: [];
   'authors-changed': [];
@@ -1625,6 +1626,7 @@ watch(tab, (value) => {
     <section v-else-if="tab === 'system'" data-testid="advanced-system" class="advanced-card">
       <h3>{{ t('system.title') }}</h3>
       <p class="muted">{{ t('system.hint') }}</p>
+      <SoftwareUpdateSettings :pending-work="props.pendingWork ?? 0" />
 
       <div class="system-block">
         <h4>{{ t('system.errors') }}</h4>

@@ -2,7 +2,8 @@
 
 import { mount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
-import { defineComponent } from 'vue';
+import { defineComponent, shallowRef } from 'vue';
+import { wallpaperViewportKey } from '../src/stores/wallpaper.js';
 import type { RelationSuggestion } from '@t3/shared';
 import SuggestionInput from '../src/components/SuggestionInput.vue';
 
@@ -71,7 +72,7 @@ function stubPlacement(
   });
 }
 
-async function mountHarness(props: HarnessProps = {}) {
+async function mountHarness(props: HarnessProps = {}, wallpaper: HTMLElement | null = null) {
   const calls: Array<{ query: string; excludeIds: number[] }> = [];
   const pending: Deferred[] = [];
   const provider = (
@@ -109,7 +110,9 @@ async function mountHarness(props: HarnessProps = {}) {
       />
     `,
   });
-  const wrapper = mount(Harness);
+  const wrapper = mount(Harness, {
+    global: { provide: { [wallpaperViewportKey]: shallowRef(wallpaper) } },
+  });
   const input = wrapper.find('input');
   // A real user has clicked into the field before typing; jsdom does not
   // focus elements on setValue.
@@ -126,6 +129,18 @@ async function typeAndSettle(
 }
 
 describe('SuggestionInput', () => {
+  it('keeps the wallpaper behind the tag matches outside the scrolling options', async () => {
+    const { wrapper, input, pending } = await mountHarness({}, document.createElement('div'));
+    await typeAndSettle(input, 'art');
+    pending[0]!.resolve([makeSuggestion(1, 'Artwork')]);
+    await sleep(APPLY_MS);
+    const list = wrapper.get('[role="listbox"]');
+    expect(list.find('.wallpaper-backdrop .app-wallpaper').exists()).toBe(true);
+    expect(list.get('.dropdown-options [role="option"]').text()).toContain('Artwork');
+    expect(list.find('.dropdown-options .wallpaper-backdrop').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('does not call the provider for blank or whitespace-only queries', async () => {
     const { wrapper, input, calls } = await mountHarness();
     await typeAndSettle(input, '  ');

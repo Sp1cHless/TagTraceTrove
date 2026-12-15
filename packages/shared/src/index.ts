@@ -1,4 +1,5 @@
 export * from './collection-common-tag.js';
+export * from './software-updates.js';
 export { normalizeTag } from './normalize/tag.js';
 export { formatDuration, parseDurationSeconds } from './duration.js';
 export { DEFAULT_CONTENT_KINDS } from './constants/content-kinds.js';

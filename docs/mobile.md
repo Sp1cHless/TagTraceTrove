@@ -6,6 +6,12 @@ native-transport performance, pairing/TLS/security, the device-acceptance
 history, and the build/packaging facts. The offline/sync side has its own board
 in `docs/offline-sync.md`; the two overlap on the Android WebView shell.
 
+## v1.20.13
+
+On 2026-12-13 the owner confirmed a successful update and normal operation on the phone paired with the main library using the production APK (`com.speechless666.t3.spike`, versionCode 137, SHA-256 `577ff5e232421fd6ed70523fcf737971fcf66d982314affb0b3f3e3ad02b9370`). Inspection of the published APK confirmed Chinese pairing success text, connection troubleshooting, diagnostic copying and a second confirmation before forgetting a pairing to switch libraries.
+
+The separate T3 Demo 1.20.9 (133, SHA-256 `2dd85691eac8565056dfd5fa37cb0e65656baba2dfd46b1740b574c14f24d5ae`) paired with Windows Demo on port 8786. Its diagnostic journal recorded one successful scan, claim HTTP 201, verification HTTP 200 and successful encrypted credential readback.
+
 It absorbs the narrative of `mobile-handoff.md`, `mobile-prep-brief.md`,
 `app-online-ui-latency-study.md`, `offline-device-test-guide.md`,
 `v49-device-acceptance-checklist.md` and the APK notes in `spikes/001-android-webview-shell/README.md`;

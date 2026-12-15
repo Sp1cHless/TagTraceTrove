@@ -15,6 +15,7 @@ import { createNativeTransfers, nativeTransferPlugin } from './offline/native-ba
 import { installClientErrorCapture } from './client-errors.js';
 import { useI18n } from './i18n.js';
 import { settleBootOverlay } from './boot-overlay.js';
+import { checkSoftwareUpdate } from './software-update.js';
 import './styles/theme.css';
 import './styles/smiley-sans.css';
 import './styles/lxgw-wenkai.css';
@@ -86,6 +87,7 @@ const startupReady = api.preferOfflineSnapshot!().then((installed) => {
   }
 }, () => { offlineState.connectionPhase = 'no-copy'; });
 createApp(GalleryApp, { api, offlineStore, offlineState, startupReady }).mount('#app');
+if (import.meta.env.PROD) setTimeout(() => { void checkSoftwareUpdate(); }, 5000);
 
 let stopConnectionRecovery: (() => void) | undefined;
 const synchronizeAutomatically = createAutomaticOfflineSync({ api, store: offlineStore, state: offlineState });

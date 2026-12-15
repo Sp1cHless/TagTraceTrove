@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveServerBinding } from './server-launch-config.js';
 import { startApiServer } from './server.js';
+import { createDesktopUpdates } from './desktop-updates.js';
 import { applyStagedRestore, readSystemSettings } from './system-routes.js';
 
 function parsePort(value: string | undefined): number {
@@ -36,12 +37,17 @@ if (restored) {
     + `${restored.preRestoreBackup ?? 'nowhere (there was no database)'}.`);
 }
 const settings = readSystemSettings(dirname(databasePath)).settings;
+const installRoot = process.platform === 'win32' ? process.env.T3_MANAGED_INSTALL_ROOT : undefined;
+const program = process.env.T3_MANAGED_PROGRAM;
+const installedVersion = process.env.T3_MANAGED_VERSION;
 
 const runtime = await startApiServer({
   databasePath,
   hostname,
   port: parsePort(process.env.T3_PORT),
   ...(staticRoot ? { staticRoot } : {}),
+  ...(installRoot && program && installedVersion
+    ? { desktopUpdate: createDesktopUpdates({ root: installRoot, program, version: installedVersion }) } : {}),
   ...(process.env.T3_PAIRED_HOST && settings.autoAllowMobileConnection ? { securePairing: { advertisedHost: process.env.T3_PAIRED_HOST,
     configDirectory: resolve(process.env.T3_PAIRING_CONFIG_DIR ?? resolve(dirname(databasePath), 'private-authorization')),
     port: parsePort(process.env.T3_TLS_PORT ?? '8766'), } } : {}),
@@ -68,3 +74,8 @@ process.once('SIGINT', () => {
 process.once('SIGTERM', () => {
   void shutdown().then(() => process.exit(0));
 });
+if (process.env.T3_LAUNCHER_CONTROL === '1') {
+  process.stdin.once('data', () => {
+    void shutdown().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
+  });
+}

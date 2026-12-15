@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useI18n } from '../i18n.js';
+import DropdownPanel from './DropdownPanel.vue';
 
 /**
  * Reusable tag picker combobox: type-to-filter with the same lightweight
@@ -137,7 +138,7 @@ function onRootBlur(event: FocusEvent): void {
       </span>
       <span class="tag-combobox__caret">▾</span>
     </button>
-    <div
+    <DropdownPanel
       v-if="open"
       class="tag-combobox__dropdown"
       :data-testid="`${testIdPrefix ?? 'tag'}-combobox-dropdown`"
@@ -173,7 +174,7 @@ function onRootBlur(event: FocusEvent): void {
       >
         {{ t('tag.removeSelection') }}
       </button>
-    </div>
+    </DropdownPanel>
   </div>
 </template>
 
@@ -188,9 +189,9 @@ function onRootBlur(event: FocusEvent): void {
 .tag-combobox__placeholder { color: var(--text-muted); }
 .tag-combobox__caret { color: var(--text-muted); }
 .tag-combobox__dropdown {
-  position: absolute; z-index: 40; top: calc(100% + 0.3rem); left: 0; display: grid; gap: 0.1rem;
-  min-width: 14rem; max-width: 22rem; max-height: 15rem; overflow-y: auto; padding: 0.3rem;
-  border: 1px solid var(--border-subtle); border-radius: 0.6rem; background: var(--surface);
+  z-index: 40; top: calc(100% + 0.3rem);
+  min-width: 14rem; max-width: 22rem; max-height: 15rem;
+  border-radius: 0.6rem;
   box-shadow: 0 0.75rem 2rem rgb(15 23 42 / 14%);
 }
 .tag-combobox__search { width: 100%; margin-bottom: 0.15rem; padding: 0.4rem 0.6rem; border: 1px solid var(--border-subtle); border-radius: 0.55rem; background: var(--surface-muted); color: var(--text-primary); font: inherit; font-size: 0.85rem; }

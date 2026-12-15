@@ -11,6 +11,7 @@ import { createSiteprobeRuntime } from '../siteprobe/runtime.js';
 import { cleanupAbandonedSyncMediaStaging } from '../sync/media-replay-service.js';
 import { createApiApp } from './app.js';
 import { startPairedApiServers } from './paired-server.js';
+import type { createDesktopUpdates } from './desktop-updates.js';
 
 export interface StartApiServerOptions {
   databasePath: string;
@@ -19,6 +20,7 @@ export interface StartApiServerOptions {
   port?: number;
   /** Built web app directory (`apps/web/dist`); enables static hosting. */
   staticRoot?: string;
+  desktopUpdate?: ReturnType<typeof createDesktopUpdates>;
 }
 
 export interface ApiServerRuntime {
@@ -79,17 +81,25 @@ export async function startApiServer(options: StartApiServerOptions): Promise<Ap
       const paired = await startPairedApiServers({ database, fetch: app.fetch, assetRoot: join(dataDir, 'assets'),
         configDirectory: options.securePairing.configDirectory, advertisedHost: options.securePairing.advertisedHost,
         securePort: options.securePairing.port ?? 8766, desktopPort: port,
+        ...(options.desktopUpdate ? { desktopUpdate: options.desktopUpdate } : {}),
         ...(options.staticRoot ? { staticRoot: options.staticRoot } : {}), });
       let closed = false;
       return { database, origin: paired.origin, async close() { if (closed) return; closed = true; siteprobeRuntime.close(); await paired.close(); database.close(); } };
     } catch (error) { siteprobeRuntime.close(); database.close(); throw error; }
   }
-  const server = serve({ fetch: app.fetch, hostname, port });
+  let origin = '';
+  const server = serve({ hostname, port, fetch: async request => {
+    if (hostname === '127.0.0.1' && options.desktopUpdate) {
+      const update = await options.desktopUpdate(request, origin);
+      if (update) return update;
+    }
+    return app.fetch(request);
+  } });
   if (!server.listening) {
     await once(server, 'listening');
   }
   const address = server.address() as AddressInfo;
-  const origin = `http://${hostname}:${address.port}`;
+  origin = `http://${hostname}:${address.port}`;
   let closed = false;
 
   return {

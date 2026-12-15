@@ -9,6 +9,7 @@ import type {
   UsageSort,
 } from '@t3/shared';
 import { useI18n } from '../i18n.js';
+import DropdownPanel from './DropdownPanel.vue';
 
 /**
  * Gallery filter state owned by GalleryApp: tag rows (AND inside a row and
@@ -550,7 +551,7 @@ function onBarPointerDown(event: PointerEvent): void {
             <span class="facet-select-button__label">{{ rowLabel(row) }}</span>
             <span class="facet-select-button__caret" aria-hidden="true">▾</span>
           </button>
-          <div v-if="row.facetOpen" class="filter-dropdown" data-testid="facet-dropdown">
+          <DropdownPanel v-if="row.facetOpen" class="filter-dropdown" data-testid="facet-dropdown">
             <input
               v-model="row.facetQuery"
               class="filter-input filter-dropdown__search"
@@ -572,7 +573,7 @@ function onBarPointerDown(event: PointerEvent): void {
             <p v-if="filteredFacetChoices(row.facetQuery).length === 0" class="filter-dropdown__empty">
               {{ t('filter.noMatches') }}
             </p>
-          </div>
+          </DropdownPanel>
         </div>
 
         <!-- Chosen tags/authors as removable chips. -->
@@ -612,7 +613,7 @@ function onBarPointerDown(event: PointerEvent): void {
             "
             @keydown.esc="row.itemOpen = false"
           >
-          <div v-if="row.itemOpen" class="filter-dropdown" data-testid="tag-dropdown">
+          <DropdownPanel v-if="row.itemOpen" class="filter-dropdown" data-testid="tag-dropdown">
             <button
               v-for="option in filteredItemOptions(row)"
               :key="option.id"
@@ -625,7 +626,7 @@ function onBarPointerDown(event: PointerEvent): void {
             <p v-if="filteredItemOptions(row).length === 0" class="filter-dropdown__empty">
               {{ t('filter.noMatches') }}
             </p>
-          </div>
+          </DropdownPanel>
         </div>
       </div>
 
@@ -850,20 +851,12 @@ function onBarPointerDown(event: PointerEvent): void {
 }
 
 .filter-dropdown {
-  position: absolute;
   z-index: 30;
   top: calc(100% + 0.3rem);
-  left: 0;
-  display: grid;
-  gap: 0.1rem;
   min-width: 13rem;
   max-width: 22rem;
   max-height: 14rem;
-  overflow-y: auto;
-  padding: 0.3rem;
-  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
-  background: var(--surface);
   box-shadow: var(--shadow-overlay);
 }
 
