@@ -8,6 +8,13 @@ it('strict HTTP capabilities advertise complete snapshot delta on the migrated s
     expect(response.status).toBe(200);
     const capabilities = syncCapabilitiesSchema.parse(await response.json());
     expect(capabilities.featureFlags.completeSnapshotDelta).toBe(true);
+    expect(capabilities).not.toHaveProperty('changeSeq');
+    const app = createApiApp(db);
+    const probe = async () => syncCapabilitiesSchema.parse(await (await app.request('http://delta.test/api/sync/capabilities?cursor=1')).json());
+    const initial = await probe();
+    expect((await probe()).changeSeq).toBe(initial.changeSeq);
+    createEntry(db, { title: 'Desktop only', type: 'game' });
+    expect((await probe()).changeSeq).toBeGreaterThan(initial.changeSeq!);
   } finally { db.close(); }
 });
 import { createMigratedMemoryDatabase } from '../../src/database/testing.js';

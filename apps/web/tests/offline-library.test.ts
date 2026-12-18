@@ -41,6 +41,27 @@ function makeSnapshot(): SyncSnapshot {
 }
 
 describe('offline library read model', () => {
+  it('keeps tag indexes separate, ranks by distinct context usage and rebuilds after editing', () => {
+    const snapshot = makeSnapshot();
+    const p = snapshot.payload;
+    p.tags.push({ id: 32, name: 'RPG A', normalizedName: 'rpg a' }, { id: 33, name: 'RPG B', normalizedName: 'rpg b' });
+    p.entryTags.push({ entryId: 3, tagId: 32, facetId: 12 }, { entryId: 1, tagId: 33, facetId: 11 },
+      { entryId: 1, tagId: 33, facetId: 12 }, { entryId: 2, tagId: 33, facetId: 11 });
+    p.producerTags.push({ id: 33, name: 'RPG Artist', normalizedName: 'rpg artist' });
+    p.producerTagAssignments.push({ producerId: 9, tagId: 33 });
+    const library = createOfflineLibrary(snapshot);
+    const query = { q: ' RpG ', excludeIds: [30], vocabulary: 'entry' as const, facetId: 11, entryType: 'game', limit: 1 };
+    expect(library.suggestTags(query)).toEqual([{ id: 33, name: 'RPG B', sameContextUsageCount: 2, totalUsageCount: 2 }]);
+    const author = { ...query, vocabulary: 'producer' as const };
+    expect(library.suggestTags({ ...author, includeNsfw: 'false' })).toEqual([]);
+    expect(library.suggestTags({ ...author, includeNsfw: 'true' })).toEqual([
+      { id: 33, name: 'RPG Artist', sameContextUsageCount: 1, totalUsageCount: 1 },
+    ]);
+    const edited = structuredClone(snapshot);
+    edited.payload.entryTags = edited.payload.entryTags.filter(row => row.tagId !== 33);
+    expect(createOfflineLibrary(edited).suggestTags(query)).toMatchObject([{ id: 32, sameContextUsageCount: 0 }]);
+  });
+
   it('does not leak hideable-only Entry Tag suggestions into visible Relation search', () => {
     const snapshot = makeSnapshot();
     snapshot.payload.gallerySettings = [{ entryType: 'game', nsfw: true }];

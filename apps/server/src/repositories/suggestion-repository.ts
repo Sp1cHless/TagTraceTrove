@@ -75,23 +75,24 @@ function aliasesForTagCandidates(
   query: string,
 ): Map<number, string[]> {
   if (candidateRows.length === 0) return new Map();
-  const ids = candidateRows.map((row) => row.id);
+  // Only already-visible, non-excluded candidates can receive an alias. Avoid
+  // SQLite probing every candidate ID for each matching dictionary row.
+  const ids = new Map(candidateRows.map(row => [row.normalized_name, row.id]));
   const rows = database.prepare(`
-    SELECT tag.id AS tag_id, alias.alias_name
-    FROM ${vocabulary === 'entry' ? 'tags' : 'producer_tags'} AS tag
-    JOIN taxonomy_aliases AS alias
-      ON alias.normalized_canonical = tag.normalized_name
-     AND ${tagAliasScope(vocabulary)}
-     AND alias.normalized_canonical <> ''
-    WHERE tag.id IN (${placeholders(ids)})
+    SELECT alias.normalized_canonical, alias.alias_name
+    FROM taxonomy_aliases AS alias
+    WHERE ${tagAliasScope(vocabulary)}
+      AND alias.normalized_canonical <> ''
       AND instr(alias.normalized_alias, ?) > 0
     ORDER BY alias.normalized_alias, alias.id
-  `).all(...ids, query) as Array<{ tag_id: number; alias_name: string }>;
+  `).all(query) as Array<{ normalized_canonical: string; alias_name: string }>;
   const aliases = new Map<number, string[]>();
   for (const row of rows) {
-    const values = aliases.get(row.tag_id) ?? [];
+    const id = ids.get(row.normalized_canonical);
+    if (id === undefined) continue;
+    const values = aliases.get(id) ?? [];
     values.push(row.alias_name);
-    aliases.set(row.tag_id, values);
+    aliases.set(id, values);
   }
   return aliases;
 }

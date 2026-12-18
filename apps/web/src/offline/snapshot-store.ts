@@ -12,11 +12,12 @@ import { syncSnapshotSchema, type SyncSnapshot, type SyncAckRequest } from '@t3/
 
 export interface SnapshotState { active: ActiveSnapshot | null; revision: string }
 export interface SnapshotStore {
+  readSharedActive?(): Promise<ActiveSnapshot | null>;
   captureSnapshot?(): Promise<SnapshotState>;
   getOrCreateMeta?(key: string, create: () => string): Promise<string>;
   clearSnapshot?(): Promise<void>;
-  installSnapshot?(base: ActiveSnapshot | null, value: string, acknowledgement?: SyncAckRequest, revision?: string, clientId?: string, discardPrevious?: boolean): Promise<number | { generationId: number; prunedGenerations: number[]; revision?: string } | null>;
-  compareSnapshotMeta?(active: ActiveSnapshot | null, key: string, expected: string | null, value: string | null, clientId?: string): Promise<boolean>;
+  installSnapshot?(base: ActiveSnapshot | null, value: string, acknowledgement?: SyncAckRequest, revision?: string, clientId?: string, discardPrevious?: boolean, cursor?: SnapshotCursor): Promise<number | { generationId: number; prunedGenerations: number[]; revision?: string } | null>;
+  compareSnapshotMeta?(active: ActiveSnapshot | null, key: string, expected: string | null, value: string | null, clientId?: string, verifiedBytes?: string): Promise<boolean>;
   listGenerationIds(): Promise<number[]>;
   writeGeneration(generationId: number, value: string): Promise<void>;
   readGeneration(generationId: number): Promise<string | null>;
@@ -36,14 +37,14 @@ export function createMemorySnapshotStore(): SnapshotStore {
       if (existing !== undefined) return existing;
       const value = create(); meta.set(key, value); return value;
     },
-    async compareSnapshotMeta(active, key, expected, value, clientId) {
+    async compareSnapshotMeta(active, key, expected, value, clientId, verifiedBytes) {
       if ((active?.revision !== undefined && (meta.get(SNAPSHOT_REVISION_KEY) ?? '0') !== active.revision) || (clientId !== undefined && meta.get('t3.offline-client-id') !== clientId) || (meta.get(key) ?? null) !== expected || (active
-        ? meta.get(ACTIVE_GENERATION_KEY) !== String(active.generationId) || generations.get(active.generationId) !== JSON.stringify(active.snapshot)
+        ? meta.get(ACTIVE_GENERATION_KEY) !== String(active.generationId) || generations.get(active.generationId) !== (verifiedBytes ?? JSON.stringify(active.snapshot))
         : meta.has(ACTIVE_GENERATION_KEY) && meta.get(ACTIVE_GENERATION_KEY) !== '0')) return false;
       if (value === null) meta.delete(key); else meta.set(key, value);
       return true;
     },
-    async installSnapshot(base, value, acknowledgement, revision = base?.revision, clientId = acknowledgement?.clientId, discardPrevious = false) {
+    async installSnapshot(base, value, acknowledgement, revision = base?.revision, clientId = acknowledgement?.clientId, discardPrevious = false, cursor) {
       if (clientId !== undefined && meta.get('t3.offline-client-id') !== clientId) return null;
       if (revision !== undefined && (meta.get(SNAPSHOT_REVISION_KEY) ?? '0') !== revision) return null;
       const active = meta.get(ACTIVE_GENERATION_KEY);
@@ -54,6 +55,7 @@ export function createMemorySnapshotStore(): SnapshotStore {
       const nextRevision=nextSnapshotRevision(meta.get(SNAPSHOT_REVISION_KEY));
       const pending=acknowledgement ? JSON.stringify({generationId:id,snapshot:value,body:acknowledgement,revision:nextRevision}) : undefined;
       meta.set(SNAPSHOT_REVISION_KEY, nextRevision);
+      meta.set(SNAPSHOT_CURSOR_KEY, JSON.stringify({ revision: nextRevision, ...cursor }));
       generations.set(id, value); meta.set(ACTIVE_GENERATION_KEY, String(id));
       if (pending !== undefined) meta.set(PENDING_SNAPSHOT_ACK_KEY, pending);
       const prunedGenerations = [...generations.keys()].filter(key => key !== id && (discardPrevious || key !== base?.generationId));
@@ -114,6 +116,8 @@ export function snapshotState(pointer: unknown, raw: unknown, revision: unknown)
   return { revision: token, active: snapshot === null ? null : { generationId: Number(pointer), snapshot, revision: token } };
 }
 export const ACTIVE_GENERATION_KEY = 'activeGeneration';
+export const SNAPSHOT_CURSOR_KEY = 'installedSnapshotCursor';
+type SnapshotCursor = Pick<SyncSnapshot['header'], 'libraryId' | 'syncEpoch' | 'changeSeq'>;
 export const PENDING_SNAPSHOT_ACK_KEY = 'pendingSnapshotAck';
 
 export interface SnapshotIdentity {
@@ -228,7 +232,9 @@ export async function applySnapshot(
   snapshot: SyncSnapshot,
   options: ApplyOptions,
 ): Promise<ApplyResult> {
-  const captured = options.store.captureSnapshot ? await options.store.captureSnapshot() : undefined;
+  // Update already captured the base. installSnapshot checks it atomically at commit.
+  const captured = options.expectedBase === undefined && options.store.captureSnapshot
+    ? await options.store.captureSnapshot() : undefined;
   const base = options.expectedBase !== undefined ? options.expectedBase : captured?.active ?? null;
   const revision = options.expectedRevision ?? (options.expectedBase !== undefined ? options.expectedBase?.revision : captured?.revision);
   const parsed = syncSnapshotSchema.safeParse(snapshot);
@@ -267,7 +273,8 @@ export async function applySnapshot(
   if (options.expectedBase !== undefined && !options.store.captureSnapshot) return {ok:false,failure:{reason:'stale-snapshot',detail:'Snapshot adapter requires a transactional capture token for Update'}};
   if (options.store.installSnapshot) {
     try {
-      const installed = await options.store.installSnapshot(base, JSON.stringify(validated), options.acknowledgement, revision, options.expectedClientId, base !== null && base.snapshot.header.syncEpoch !== validated.header.syncEpoch);
+      const { libraryId, syncEpoch, changeSeq } = validated.header;
+      const installed = await options.store.installSnapshot(base, JSON.stringify(validated), options.acknowledgement, revision, options.expectedClientId, base !== null && base.snapshot.header.syncEpoch !== syncEpoch, { libraryId, syncEpoch, changeSeq });
       if (installed === null) return {ok:false,failure:{reason:'stale-snapshot',detail:'Active snapshot changed during download'}};
       const {generationId,prunedGenerations} = typeof installed === 'number'
         ? {generationId:installed,prunedGenerations:[]} : installed;
@@ -351,6 +358,7 @@ const activeSnapshotCache = new WeakMap<SnapshotStore, { key: string; active: Ac
 export async function readActiveSnapshot(
   store: SnapshotStore,
 ): Promise<ActiveSnapshot | null> {
+  if (store.readSharedActive) return store.readSharedActive();
   if (store.captureSnapshot) {
     const key = `${await store.readMeta(SNAPSHOT_REVISION_KEY) ?? '0'}|${await store.readMeta(ACTIVE_GENERATION_KEY) ?? '0'}`;
     const cached = activeSnapshotCache.get(store);

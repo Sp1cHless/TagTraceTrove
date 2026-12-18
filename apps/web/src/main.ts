@@ -6,7 +6,9 @@ import { createOfflineAwareGalleryApi, type OfflineApiState } from './offline/of
 import { createIndexedDbOfflineStore } from './offline/indexeddb-snapshot-store.js';
 import { startMediaPreload } from './offline/offline-media-task.js';
 import { startConnectionRecovery } from './offline/connection-recovery.js';
-import { createAutomaticOfflineSync } from './offline/automatic-sync.js';
+import { createAutomaticOfflineSync, createDesktopChangeCheck } from './offline/automatic-sync.js';
+import { backgroundCopy } from './offline/background-copy.js';
+import { createSaveRefresh } from './offline/save-refresh.js';
 import { createShellLibraryIdSource } from './offline/native-shell-library-id.js';
 import { ServerProbeTimeout } from './offline/connection-recovery.js';
 import { isOfflineTransportError } from './api/transport-error.js';
@@ -65,6 +67,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) forg
 const nativeShellLibraryId = (): Promise<string | null> => shellLibraryId.read();
 const api = createOfflineAwareGalleryApi(createDefaultGalleryApi(), offlineStore, {
   state: offlineState,
+  fastNavigation: document.querySelector('meta[name="t3-native-shell"]') !== null,
   ...(nativeTransfers ? { nativeTransfers } : {}),
   nativeShellLibraryId,
   fallbackLibraryMismatchMessage: t('app.libraryMismatch'),
@@ -90,25 +93,41 @@ createApp(GalleryApp, { api, offlineStore, offlineState, startupReady }).mount('
 if (import.meta.env.PROD) setTimeout(() => { void checkSoftwareUpdate(); }, 5000);
 
 let stopConnectionRecovery: (() => void) | undefined;
-const synchronizeAutomatically = createAutomaticOfflineSync({ api, store: offlineStore, state: offlineState });
+const synchronizeAutomatically = createAutomaticOfflineSync({ api, store: offlineStore, state: offlineState,
+  ...(document.querySelector('meta[name="t3-native-shell"]') ? { backgroundCopy } : {}),
+});
 // A successful foreground read can reconnect before the heartbeat does.
 // Observe that transition too; the coordinator joins overlapping requests.
 watch(() => offlineState.mode, (next, previous) => {
   if (previous === 'offline' && next === 'online') void synchronizeAutomatically(true);
 });
-let onlineWriteRefresh: ReturnType<typeof setTimeout> | undefined;
-watch(() => offlineState.offlineRefreshRequest, () => {
-  clearTimeout(onlineWriteRefresh);
-  onlineWriteRefresh = setTimeout(() => {
-    if (offlineState.mode === 'online' && !document.hidden) void synchronizeAutomatically(false);
-  }, 250);
+const desktopChanged = createDesktopChangeCheck(offlineStore);
+let desktopDue = false;
+let savingCopy = false;
+const saveRefresh = createSaveRefresh(() => {
+  const due = desktopDue;
+  desktopDue = false;
+  if (offlineState.mode !== 'online' || document.hidden) return;
+  savingCopy = true;
+  void synchronizeAutomatically(false, due).finally(() => { savingCopy = false; });
 });
+watch(() => offlineState.offlineRefreshRequest, saveRefresh.schedule);
+// Only defer a pending ordinary save. Manual sync and recovery bypass this timer.
+const editingEvents = ['pointerdown', 'keydown', 'input', 'compositionupdate'];
+for (const event of editingEvents) document.addEventListener(event, saveRefresh.interact, true);
 // Persistence is best-effort. Lack of a grant is reported, never an editing gate.
 void navigator.storage?.persist?.().catch(() => undefined);
 void startupReady.then(() => {
   stopConnectionRecovery = startConnectionRecovery({
     probe: async (onResponse) => {
-      await api.getSyncCapabilities({ replay: false, onResponse });
+      const result = await api.getSyncCapabilities({ replay: false, onResponse, cursor: true });
+      // Storage errors must not be classified as network failures. Recheck on the next probe.
+      if (!savingCopy && !desktopDue && !offlineState.automaticSyncPhase && !offlineState.pendingCount
+        && !offlineState.conflictCount && !offlineState.failedCount && !offlineState.lastReplayError
+        && await desktopChanged(result).catch(() => false)) {
+        desktopDue = true;
+        if (!saveRefresh.waiting()) saveRefresh.schedule();
+      }
     },
     isOffline: () => offlineState.mode === 'offline',
     isVisible: () => !document.hidden,
@@ -116,6 +135,7 @@ void startupReady.then(() => {
     probeTimeoutMs: 2_500,
     reportProbeTimeout: () => (offlineState.pendingCount ?? 0) === 0 && !offlineState.automaticSyncPhase,
     onProbeSuccess(wasOffline) {
+      if (!wasOffline && !offlineState.pendingCount && saveRefresh.waiting()) return;
       void synchronizeAutomatically(wasOffline);
     },
     onProbeFailure(error) {
@@ -132,7 +152,11 @@ void startupReady.then(() => {
     documentTarget: document,
   });
 });
-if (import.meta.hot) import.meta.hot.dispose(() => stopConnectionRecovery?.());
+if (import.meta.hot) import.meta.hot.dispose(() => {
+  for (const event of editingEvents) document.removeEventListener(event, saveRefresh.interact, true);
+  saveRefresh.cancel();
+  stopConnectionRecovery?.();
+});
 
 // Browser/PWA builds register the service worker. Capacitor ships the shell in
 // the APK, so keeping a PWA worker there can serve an older bundle after an APK

@@ -13,7 +13,9 @@ export async function fetchBlockSnapshotCandidate(
   clientId: string,
   media: 'none' | 'thumbnails',
   allowUnchanged: boolean,
+  trace?: import('./performance-log.js').PerformanceTrace,
 ): Promise<SnapshotCandidate | null> {
+  trace?.step('blockHashes');
   const { libraryId, syncEpoch } = capabilities;
   const scope = { libraryId, syncEpoch, clientId, media };
   const blockTexts = splitSnapshotPayload(base.payload).flatMap(({ blocks }) => blocks);
@@ -29,9 +31,11 @@ export async function fetchBlockSnapshotCandidate(
   let offset = 0;
   let token: string | undefined;
   for (let pages = 0; pages < 3073; pages++) {
+    trace?.page();
     const response = snapshotBlockResponseSchema.parse(await fetchPage(token === undefined
       ? { ...scope, kind: 'start', known: [...blocks.keys()], ...(previous ? { unchanged: previous } : {}) }
       : { ...scope, kind: 'continue', token, offset }));
+    trace?.step('checkPage');
     if (response.kind === 'unchanged') {
       if (token !== undefined || !previous || response.payloadHash !== previous.payloadHash || response.changeSeq !== previous.changeSeq) {
         throw new Error('Invalid unchanged snapshot response');
@@ -50,6 +54,7 @@ export async function fetchBlockSnapshotCandidate(
     if (pages === 3072) throw new Error('Too many snapshot block pages');
   }
 
+  trace?.step('rebuild');
   const text = parts.join('');
   if (encoder.encode(text).length > SNAPSHOT_BLOCK_TRANSFER_BYTES) throw new Error('Snapshot block transfer exceeds bound');
   const { target, fields, blocks: received } = snapshotBlockTransferSchema.parse(JSON.parse(text) as unknown);
@@ -75,6 +80,7 @@ export async function fetchBlockSnapshotCandidate(
     return [name, JSON.parse(array ? `[${values.join(',')}]` : values[0]!) as unknown];
   }));
   const snapshot = syncSnapshotSchema.parse({ header: target, payload });
+  trace?.step('checksum');
   if (!(await verifyChecksum(snapshot, target.checksum))) throw new Error('Snapshot block target checksum mismatch');
   return { snapshot, acknowledgement: { libraryId, syncEpoch, clientId, protocolVersion: 1, cursorSeq: target.changeSeq } };
 }

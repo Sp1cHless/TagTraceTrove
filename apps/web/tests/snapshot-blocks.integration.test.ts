@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { performanceReport } from '../src/offline/performance-log.js';
 import { IDBFactory } from 'fake-indexeddb';
 import { expect, it, vi } from 'vitest';
 import { entryPageQueryRequestSchema, SNAPSHOT_BLOCK_PAGE_BYTES } from '@t3/shared';
@@ -68,6 +69,31 @@ async function fixture() {
   };
 }
 
+it('measures online rating creation, detail refresh and individual edits with a saved copy', async () => {
+  const f = await fixture();
+  try {
+    const work = f.add('Rating test');
+    const peer = f.add('Same gallery');
+    expect((await f.pull()).ok).toBe(true);
+    f.calls.length = 0;
+    const start = performance.now();
+    const slot = await f.api.createEntryRatingSlot(work.id, 'Quality');
+    const created = performance.now();
+    const detail = await f.api.getEntry(work.id);
+    const opened = performance.now();
+    expect(detail.ratings).toContainEqual(expect.objectContaining({ slotId: slot.id, stars: null }));
+    for (const stars of [4, 2.5, null]) {
+      expect(await f.api.setEntryRating(work.id, slot.id, stars)).toMatchObject({ stars });
+    }
+    const finished = performance.now();
+    if (process.env.T3_BASELINE) console.info({ createMs: created-start, readMs: opened-created,
+      editsMs: finished-opened, paths: f.calls.map(call => call.path) });
+    expect((await f.online.getEntry(peer.id)).ratings).toContainEqual(expect.objectContaining({ slotId: slot.id, stars: null }));
+    expect((await f.online.getEntry(work.id)).ratings).toContainEqual(expect.objectContaining({ slotId: slot.id, stars: null }));
+    expect(f.state.pendingCount).toBe(0);
+  } finally { f.close(); }
+});
+
 it('reuses an existing copy without a server baseline, sends only changed blocks and keeps unchanged installs stable', async () => {
   const f = await fixture();
   try {
@@ -91,7 +117,20 @@ it('reuses an existing copy without a server baseline, sends only changed blocks
 
     f.network.tamper = false;
     f.calls.length = 0;
+    const captures = vi.spyOn(f.store as Required<Pick<typeof f.store, 'captureSnapshot'>>, 'captureSnapshot');
+    const readbacks = vi.spyOn(f.store as Required<Pick<typeof f.store, 'readSharedActive'>>, 'readSharedActive');
+    const metaReads = vi.spyOn(f.store, 'readMeta');
     const updated = await f.pull();
+    expect(updated).toMatchObject({ ok: true });
+    expect(captures).toHaveBeenCalledTimes(1); // conditional baseline
+    expect(readbacks).toHaveBeenCalledTimes(1); // installed generation
+    expect(await readbacks.mock.results[0]!.value).toMatchObject({generationId: 2});
+    readbacks.mockRestore();
+    const pendingReads = metaReads.mock.calls.flatMap(([key], index) =>
+      key === 'pendingSnapshotAck' ? [metaReads.mock.results[index]!.value] : []);
+    expect((await Promise.all(pendingReads)).filter(Boolean)).toHaveLength(1);
+    captures.mockRestore();
+    metaReads.mockRestore();
     expect(updated.ok && updated.active.snapshot.payload).toEqual(f.full().payload);
     const transfer = f.calls.filter(call => call.path.endsWith('/blocks'));
     expect(transfer).toHaveLength(1);
@@ -106,6 +145,13 @@ it('reuses an existing copy without a server baseline, sends only changed blocks
     expect(same).toMatchObject({ ok: true, status: 'unchanged' });
     expect(same.ok && same.active.generationId).toBe(updated.ok && updated.active.generationId);
     expect(counter.get()).toBe(seq);
+    const samples = performanceReport().samples.filter(row => row.operation === 'snapshot').slice(-3);
+    expect(samples.map(row => row.outcome)).toEqual(['network', 'updated', 'unchanged']);
+    expect(samples[0]?.lastPhase).toBe('rebuild');
+    expect(samples[1]).toMatchObject({ pages: 1, phasesMs: { install: expect.any(Number), checksum: expect.any(Number) } });
+    expect(samples[2]!.phasesMs).not.toHaveProperty('install');
+    expect(JSON.stringify(samples)).not.toContain('Replace this note');
+    if (process.env.T3_BASELINE) console.info(JSON.stringify({ baselineBytes, responseBytes: transfer[0]!.bytes, samples }));
     expect(f.calls.filter(call => call.path.startsWith('/api/sync/') && !call.path.endsWith('/capabilities')).map(call => call.path)).toEqual(['/api/sync/blocks']);
   } finally { f.close(); }
 }, 30_000);
@@ -134,6 +180,48 @@ it('bounds a large Unicode response across pages and keeps the active copy after
   } finally { f.close(); }
 });
 
+it('detects desktop-only writes via the regular probe and coalesces them into a single offline copy', async () => {
+  const f = await fixture();
+  try {
+    const { createDesktopChangeCheck } = await import('../src/offline/automatic-sync.js');
+    const check = createDesktopChangeCheck(f.store);
+    const probe = async () => check(await f.api.getSyncCapabilities({ replay: false, cursor: true }));
+    const entry = f.add('Initial');
+    expect((await f.pull()).ok).toBe(true);
+    f.calls.length = 0;
+    expect(await probe()).toBe(false);
+    expect(f.calls.map(call => call.path)).toEqual(['/api/sync/capabilities']);
+    await f.online.updateEntry(entry.id, { title: 'Desktop 1' });
+    expect(await probe()).toBe(true);
+    await f.online.updateEntry(entry.id, { title: 'Desktop 2' });
+    expect(f.state.offlineRefreshRequest ?? 0).toBe(0);
+    await f.synchronize(false, true);
+    expect(await probe()).toBe(false);
+    expect(f.calls.filter(call => call.path.endsWith('/blocks'))).toHaveLength(1);
+    await f.api.preferOfflineSnapshot!('disconnect');
+    expect((await f.api.getEntry(entry.id)).title).toBe('Desktop 2');
+  } finally { f.close(); }
+});
+
+it('refreshes a moved tag into the saved copy before going offline', async () => {
+  const f = await fixture();
+  try {
+    const { createSection, createFacet } = await serverModule('repositories/layout-repository');
+    const { assignEntryTag } = await serverModule('repositories/entry-tag-repository');
+    const work = f.add('Move');
+    const section = createSection(f.db, { entryType: 'game', name: 'Basic' });
+    const target = createFacet(f.db, { sectionId: section.id, name: 'Series' });
+    const tag = assignEntryTag(f.db, { entryId: work.id, facetId: section.defaultFacetId, name: 'Sample' });
+    expect((await f.pull()).ok).toBe(true);
+    await f.api.getSyncCapabilities({ replay: false });
+    await f.api.moveEntryTag(work.id, tag.tagId, target.id);
+    expect(f.state.offlineRefreshRequest).toBe(1);
+    await f.synchronize(false);
+    expect((await readActiveSnapshot(f.store))?.snapshot.payload.entryTags).toContainEqual(
+      expect.objectContaining({ entryId: work.id, facetId: target.id, tagId: tag.tagId }));
+  } finally { f.close(); }
+});
+
 it('refreshes an online save in the background and reuses the installed replay snapshot at reconnect', async () => {
   const f = await fixture();
   try {
@@ -142,6 +230,8 @@ it('refreshes an online save in the background and reuses the installed replay s
     await f.api.updateEntry(entry.id, { title: 'Saved online' });
     expect(f.state.offlineRefreshRequest).toBe(1);
     await f.synchronize(false);
+    expect(f.state.onlineSaveRevision).toBeTruthy();
+    expect(f.state.onlineSaveRevision).toBe(f.state.offlineCopyRevision);
     expect((await readActiveSnapshot(f.store))?.snapshot.payload.entries[0]?.title).toBe('Saved online');
     await f.api.preferOfflineSnapshot!('disconnect');
     await f.api.updateEntry(entry.id, { title: 'Edited offline' });

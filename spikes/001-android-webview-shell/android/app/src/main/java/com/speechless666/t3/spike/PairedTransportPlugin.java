@@ -21,6 +21,14 @@ public class PairedTransportPlugin extends Plugin {
      * order is unchanged.
      */
     private final ExecutorService readExecutor = Executors.newFixedThreadPool(4);
+    private final ExecutorService snapshotExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService queryExecutor = Executors.newFixedThreadPool(2);
+
+    @Override protected void handleOnDestroy() {
+        snapshotExecutor.shutdown();
+        queryExecutor.shutdown();
+        super.handleOnDestroy();
+    }
     /**
      * Pairing state must not queue behind an API request. The page asks for its
      * own library identity through `status` on every offline read, while the
@@ -105,7 +113,16 @@ public class PairedTransportPlugin extends Plugin {
         if (document == null || !(document.startsWith("https://localhost/") || document.equals("https://localhost"))) { call.reject("Untrusted document"); return; }
         String method = call.getString("method","GET");
         boolean read = "GET".equals(method) || "HEAD".equals(method);
-        (read ? readExecutor : executor).execute(() -> {
+        // Scheduling only. Keep the original verification and retry rules for every POST.
+        String route = call.getString("path","").split("\\?", 2)[0];
+        boolean query = "POST".equals(method) && "/api/entries/query".equals(route);
+        boolean snapshot = ("GET".equals(method) && "/api/sync/snapshot".equals(route))
+            || ("POST".equals(method) && ("/api/sync/blocks".equals(route)
+                || "/api/sync/delta".equals(route) || "/api/sync/ack".equals(route)));
+        ExecutorService lane = snapshot ? snapshotExecutor : query ? queryExecutor : read ? readExecutor : executor;
+        final long queued = android.os.SystemClock.elapsedRealtime();
+        lane.execute(() -> {
+            long started = android.os.SystemClock.elapsedRealtime();
             try {
                 PairingState state = new PairingVault(getContext()).load(); if (state == null) throw new SecurityException("Pairing required");
                 // A read already carries the token and the server is the authority, so it is
@@ -115,10 +132,16 @@ public class PairedTransportPlugin extends Plugin {
                 byte[] bytes = body == null ? null : Base64.decode(body,Base64.NO_WRAP);
                 // Reads try every remembered LAN address; a write confirms authority first
                 // (which also selects one address) and is never replayed on another.
+                long sent = android.os.SystemClock.elapsedRealtime();
                 PinnedLanTransport.Result response = read
                     ? state.request(call.getString("path",""),method,call.getString("contentType"),bytes)
                     : state.transport.request(call.getString("path",""),method,call.getString("contentType"),bytes,state.token);
+                long received = android.os.SystemClock.elapsedRealtime();
                 JSObject result = new JSObject(); result.put("status",response.status); result.put("url","https://localhost" + response.path); result.put("contentType",response.contentType); result.put("body",Base64.encodeToString(response.bytes,Base64.NO_WRAP)); call.resolve(result);
+                android.util.Log.d("T3Timing", "lane=" + (snapshot ? "snapshot" : query ? "query" : read ? "read" : "write")
+                    + " queue=" + (started-queued) + " prepare=" + (sent-started)
+                    + " request=" + (received-sent) + " resolve=" + (android.os.SystemClock.elapsedRealtime()-received)
+                    + " bytes=" + response.bytes.length);
             } catch (SecurityException | javax.net.ssl.SSLException e) { call.reject("Pairing authority rejected; offline work preserved", "PAIRING_REJECTED"); }
             catch (java.io.IOException e) { call.reject("Network unavailable; offline work preserved", "NETWORK_UNAVAILABLE"); }
             catch (Exception e) { call.reject("Pairing storage or request rejected; offline work preserved", "PAIRING_REJECTED"); }

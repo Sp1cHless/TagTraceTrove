@@ -7,7 +7,7 @@ import { applyAllMigrations } from '../database/migrations.js';
 
 /**
  * Offline sync identity and read-only snapshot (plan §24). The snapshot is
- * captured inside ONE immediate SQLite transaction together with the
+ * captured inside ONE SQLite transaction together with the
  * `snapshot_seq` bump, so a snapshot can never mix data from before and
  * after a concurrent write, and the monotonic seq always describes exactly
  * the rows it ships with.
@@ -392,10 +392,10 @@ export function buildSyncSnapshot(
 
 export function buildSyncSnapshotWhenChanged(
   database: T3Database,
-  options: { media?: 'none' | 'thumbnails' },
+  options: { media?: 'none' | 'thumbnails'; background?: boolean },
   unchanged?: (payload: SyncSnapshotPayload, scope: { libraryId: string; syncEpoch: string; changeSeq: number; sqliteSchemaVersion: number }) => boolean,
 ): SyncSnapshot | null {
-  const tx = database.transaction((): SyncSnapshot | null => {
+  const tx = database.transaction(() => {
     ensureSyncMetadata(database);
     const metadata = database.prepare(`
       SELECT library_id, sync_epoch, snapshot_seq, protocol_version
@@ -404,6 +404,8 @@ export function buildSyncSnapshotWhenChanged(
     // Export stable empty partitions too: first offline author-self slot must not invent an identity.
     const types = database.prepare('SELECT type AS entryType FROM entries UNION SELECT gallery_anchor AS entryType FROM producers WHERE gallery_anchor IS NOT NULL').all() as Array<{ entryType: string }>;
     for (const { entryType } of types) for (const kind of ['entry', 'producer', 'author_self']) {
+      // Even an ignored INSERT would take the WAL writer lock before the export.
+      if (options.background && database.prepare('SELECT 1 FROM rating_slot_layouts WHERE subject_kind=? AND entry_type=?').get(kind, entryType)) continue;
       database.prepare(`INSERT OR IGNORE INTO rating_slot_layouts (sync_uid, subject_kind, entry_type)
         VALUES (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-8' || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))), ?, ?)`).run(kind, entryType);
     }
@@ -419,7 +421,7 @@ export function buildSyncSnapshotWhenChanged(
       sqliteSchemaVersion: applyAllMigrations(database).currentVersion,
     };
     if (unchanged?.(payload, scope)) return null;
-    // The seq bump and payload reads still share one IMMEDIATE transaction.
+    // The seq bump and payload reads always share one transaction.
     database.prepare('UPDATE sync_metadata SET snapshot_seq = snapshot_seq + 1 WHERE id = 1').run();
     const counts = {
       entries: payload.entries.length,
@@ -438,8 +440,19 @@ export function buildSyncSnapshotWhenChanged(
       snapshotFormatVersion: SNAPSHOT_FORMAT_VERSION,
       counts,
     };
-    const checksum = checksumOf(header, payload);
-    return { header: { ...header, checksum }, payload };
+    return { header, payload };
   });
-  return tx.immediate();
+  // A foreground edit can win while the worker is reading. SQLite then
+  // refuses the stale write upgrade. Retry the WHOLE capture, never just the bump.
+  let captured: ReturnType<typeof tx>;
+  try {
+    captured = options.background ? tx.deferred() : tx.immediate();
+  } catch (error) {
+    if (!options.background || !(error instanceof Error && 'code' in error
+      && (error.code === 'SQLITE_BUSY_SNAPSHOT' || error.code === 'SQLITE_BUSY'))) throw error;
+    captured = tx.immediate();
+  }
+  if (!captured) return null;
+  const { header, payload } = captured;
+  return { header: { ...header, checksum: checksumOf(header, payload) }, payload };
 }

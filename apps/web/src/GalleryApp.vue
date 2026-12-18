@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { startTrace, performanceReport } from './offline/performance-log.js';
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue';
 import { DEFAULT_CONTENT_KINDS, multiAuthorProducerName } from '@t3/shared';
 import { version as releaseVersion } from '../../../release.json';
@@ -202,6 +203,7 @@ async function refreshOfflineDiagnostics(): Promise<void> {
     capabilities: await readMeta('offlineCapabilityReport'),
     lastMutationDiagnostic: props.offlineState?.lastMutationDiagnostic ?? null,
     mutationDiagnostics: props.offlineState?.mutationDiagnostics ?? [],
+    performance: performanceReport(),
     metadata: {
       activeGeneration: await readMeta('activeGeneration'),
       offlineMutations: await readMeta('capability.offlineMutations'),
@@ -281,6 +283,7 @@ const facetFilters = ref<GalleryFacetFilters>({
   usageSort: null,
 });
 let galleryEntriesRequestSeq = 0;
+let pendingGalleryRead: number | null = null;
 let galleryNavigationSeq = 0;
 const pendingGalleryType = ref<string | null>(null);
 const galleryFilterOptionsCache = new Map<string, FacetFilterOptions>();
@@ -410,6 +413,14 @@ const sectionEditorOpen = ref(false);
 const facetEditorSectionId = ref<number | null>(null);
 const tagEditorFacetId = ref<number | null>(null);
 const entryTagSaving = ref(false);
+const pendingDetailWrites = ref(0);
+const savingDetail = computed(() => entryTitleSaving.value || entryTagSaving.value || pendingDetailWrites.value > 0);
+const showSaving = ref(false);
+watch(savingDetail, (busy, _, cleanup) => {
+  if (!busy) { showSaving.value = false; return; }
+  const timer = setTimeout(() => { showSaving.value = true; }, 350);
+  cleanup(() => clearTimeout(timer));
+});
 // Relation autocomplete: eligibility, ordering and already-bound exclusions
 // are server responsibilities; the editor submits canonical names (select) or
 // the typed text (create) and never auto-submits on blur.
@@ -1803,11 +1814,18 @@ function queryGalleryEntries(entryType: string, filters: GalleryFacetFilters, pa
 async function loadGalleryEntries(): Promise<void> {
   if (!activeType.value) return;
   const seq = ++galleryEntriesRequestSeq;
-  const result = await queryGalleryEntries(activeType.value, facetFilters.value, galleryPage.value);
-  if (seq !== galleryEntriesRequestSeq) return; // superseded by a newer request
+  const trace = startTrace('gallery', 'query');
+  pendingGalleryRead = seq;
+  const result = await queryGalleryEntries(activeType.value, facetFilters.value, galleryPage.value)
+    .catch((cause: unknown) => { trace.finish('failed'); throw cause; })
+    .finally(() => { if (pendingGalleryRead === seq) pendingGalleryRead = null; });
+  trace.step('updateState');
+  if (seq !== galleryEntriesRequestSeq) { trace.finish('superseded'); return; }
   entries.value = result.items;
   galleryResultTotal.value = result.total;
   galleryPage.value = result.page;
+  trace.step('vueFlush');
+  void nextTick().then(() => trace.finish('ok'), () => trace.finish('flushFailed'));
 }
 
 async function onGalleryPageChange(page: number): Promise<void> {
@@ -2047,10 +2065,15 @@ async function openEntryFromAuthor(payload: {
 async function openEntry(entryId: number, stillOpening = () => true): Promise<boolean> {
   if (entryId === deletingEntryId.value) return false;
   const requestSeq = ++entryDetailRequestSeq;
+  const trace = startTrace('entry', 'getEntry');
   error.value = null;
   try {
     const detail = await props.api.getEntry(entryId);
-    if (requestSeq !== entryDetailRequestSeq || entryId === deletingEntryId.value || !stillOpening()) return false;
+    trace.step('updateState');
+    if (requestSeq !== entryDetailRequestSeq || entryId === deletingEntryId.value || !stillOpening()) {
+      trace.finish('superseded');
+      return false;
+    }
     if (activeEntry.value?.id !== entryId) {
       entryCollectionMenuOpen.value = false;
       entryCollectionOptions.value = [];
@@ -2071,8 +2094,11 @@ async function openEntry(entryId: number, stillOpening = () => true): Promise<bo
       entryOrigin.value = { tagResults: { ...entryOrigin.value.tagResults,
         entries: refreshMedia(entryOrigin.value.tagResults.entries) } };
     }
+    trace.step('vueFlush');
+    void nextTick().then(() => trace.finish('ok'), () => trace.finish('flushFailed'));
     return true;
   } catch (cause) {
+    trace.finish('failed');
     if (requestSeq === entryDetailRequestSeq && entryId !== deletingEntryId.value && stillOpening()) {
       error.value = cause instanceof Error ? cause.message : t('error.loadEntry');
     }
@@ -2720,24 +2746,17 @@ async function createRatingSlot(): Promise<void> {
   }
 }
 
-async function chooseEntryStars(slotId: number, stars: number): Promise<void> {
-  if (!activeEntry.value) return;
+async function chooseEntryStars(slotId: number, stars: number | null): Promise<void> {
+  const entryId = activeEntry.value?.id;
+  if (entryId === undefined) return;
+  pendingDetailWrites.value++;
   error.value = null;
   try {
-    applyRatingRow(await props.api.setEntryRating(activeEntry.value.id, slotId, stars));
+    const saved = await props.api.setEntryRating(entryId, slotId, stars);
+    if (activeEntry.value?.id === entryId) applyRatingRow(saved);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('error.setRating');
-  }
-}
-
-async function clearEntryStars(slotId: number): Promise<void> {
-  if (!activeEntry.value) return;
-  error.value = null;
-  try {
-    applyRatingRow(await props.api.setEntryRating(activeEntry.value.id, slotId, null));
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : t('error.setRating');
-  }
+  } finally { pendingDetailWrites.value--; }
 }
 
 async function moveRatingSlot(slotId: number, direction: -1 | 1): Promise<void> {
@@ -2771,6 +2790,14 @@ function applyEntryTagAssignment(assignment: EntryTagAssignment): boolean {
   const facet = entry?.sections.flatMap((section) => section.facets)
     .find((row) => row.id === assignment.facetId);
   if (entry === null || facet === undefined) return false;
+  // Re-adding the same tag in another facet moves the existing assignment.
+  for (const section of entry.sections) {
+    for (const other of section.facets) {
+      if (other !== facet && other.tags.some(tag => tag.id === assignment.tagId)) {
+        other.tags = other.tags.filter(tag => tag.id !== assignment.tagId);
+      }
+    }
+  }
   if (!facet.tags.some((tag) => tag.normalizedName === assignment.normalizedName)) {
     facet.tags = [...facet.tags, {
       id: assignment.tagId,
@@ -2790,11 +2817,8 @@ async function submitEntryTag(facetId: number, name: string): Promise<void> {
     if (activeEntry.value?.id !== entryId) return;
     tagEditorFacetId.value = null;
     if (assignment !== null && assignment !== undefined && applyEntryTagAssignment(assignment)) {
-      // Recorded and shown; the authoritative re-read only reconciles in the
-      // background, so a slow or unreachable server no longer holds the row.
-      void openEntry(entryId).then(() => {
-        if (error.value && activeEntry.value?.id === entryId) error.value = t('search.pendingTagsRefreshError');
-      });
+      // Stable server assignments are complete. Local temporary IDs still need reconciliation.
+      if (assignment.tagId < 0 || facetId < 0) void openEntry(entryId);
       return;
     }
     await openEntry(entryId);
@@ -3005,18 +3029,35 @@ async function moveSelectedTag(targetFacetId: number): Promise<void> {
   await moveTagToFacet(selectedTagId.value, targetFacetId);
 }
 
+function applySavedTagChange(entryId: number, tagId: number, targetFacetId?: number): void {
+  if (activeEntry.value?.id !== entryId) return;
+  const facets = activeEntry.value.sections.flatMap(section => section.facets);
+  const source = facets.find(facet => facet.tags.some(tag => tag.id === tagId));
+  const tag = source?.tags.find(item => item.id === tagId);
+  const target = facets.find(facet => facet.id === targetFacetId);
+  if (selectedTagId.value === tagId) {
+    selectedTagId.value = null;
+    selectedTagFacetId.value = null;
+  }
+  if (!source || !tag || (targetFacetId !== undefined && !target) || tagId < 0) {
+    void openEntry(entryId);
+    return;
+  }
+  source.tags = source.tags.filter(item => item.id !== tagId);
+  if (target) applyEntryTagAssignment({ ...tag, tagId, facetId: target.id });
+}
+
 async function moveTagToFacet(tagId: number, targetFacetId: number): Promise<void> {
   if (!editingEntry.value || !activeEntry.value) return;
   const entryId = activeEntry.value.id;
   error.value = null;
   try {
+    pendingDetailWrites.value++;
     await props.api.moveEntryTag(entryId, tagId, targetFacetId);
-    selectedTagId.value = null;
-    selectedTagFacetId.value = null;
-    await openEntry(entryId);
+    applySavedTagChange(entryId, tagId, targetFacetId);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('error.moveTag');
-  }
+  } finally { pendingDetailWrites.value--; }
 }
 
 async function removeTag(tagId: number): Promise<void> {
@@ -3024,11 +3065,12 @@ async function removeTag(tagId: number): Promise<void> {
   const entryId = activeEntry.value.id;
   error.value = null;
   try {
+    pendingDetailWrites.value++;
     await props.api.removeEntryTag(entryId, tagId);
-    await openEntry(entryId);
+    applySavedTagChange(entryId, tagId);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('error.removeTag');
-  }
+  } finally { pendingDetailWrites.value--; }
 }
 
 /**
@@ -3104,11 +3146,75 @@ async function initialize(): Promise<void> {
 async function reloadVisibleSurfaces(): Promise<void> {
   const refreshes: Array<Promise<unknown>> = [initialize()];
   if (authorView.value && authorPageRef.value) refreshes.push(authorPageRef.value.refreshAfterEntry());
-  if (activeType.value !== null) refreshes.push(loadGalleryEntries());
+  if (activeType.value !== null) {
+    if (activeEntry.value && props.offlineState?.verifyOnReconnect) deferredGallery = activeType.value;
+    else refreshes.push(loadGalleryEntries());
+  }
   if (activeEntry.value !== null) refreshes.push(reloadActiveEntry());
   if (homePageRef.value !== null) refreshes.push(Promise.resolve(homePageRef.value.reload()));
   await Promise.allSettled(refreshes);
 }
+
+// A saved online edit already updated its own detail. Reconcile the retained
+// grid when it becomes visible, without reinitializing the editor mid-input.
+let deferredGallery: string | null = null;
+let deferredDetail: { id: number; request: number } | null = null;
+// A resume read must never supersede navigation or replace a draft. Keep its
+// intent until editing ends, including when editing starts during the read.
+let resumeDetail: { id: number; request: number } | null = null;
+let resumeRead = 0;
+function onDetailVisibilityChange(): void {
+  resumeRead++;
+  if (document.hidden) {
+    const id = activeEntry.value?.id;
+    resumeDetail = id && id > 0 ? { id, request: entryDetailRequestSeq } : null;
+    return;
+  }
+  void refreshResumedDetail();
+}
+
+async function refreshResumedDetail(): Promise<void> {
+  const target = resumeDetail;
+  if (!target || document.hidden || editingEntry.value || savingDetail.value
+    || entryFacetSaving.value || mediaSaving.value
+    || props.offlineState?.mode === 'offline') return;
+  const entry = activeEntry.value;
+  if (entry?.id !== target.id || target.request !== entryDetailRequestSeq || deletingEntryId.value) {
+    resumeDetail = null;
+    return;
+  }
+  const read = ++resumeRead;
+  try {
+    const detail = await props.api.getEntry(target.id);
+    if (read !== resumeRead || document.hidden || editingEntry.value || deletingEntryId.value
+      || activeEntry.value !== entry || target.request !== entryDetailRequestSeq) return;
+    activeEntry.value = detail;
+    resumeDetail = null;
+  } catch {
+    // Preserve the visible card and any existing save error on a transient failure.
+  }
+}
+
+watch([editingEntry, savingDetail, entryFacetSaving, mediaSaving,
+  () => props.offlineState?.mode], () => {
+  if (!resumeDetail) return;
+  resumeRead++;
+  if (!deferredDetail) void refreshResumedDetail();
+}, { flush: 'post' });
+watch(editingEntry, editing => {
+  if (editing || deferredDetail === null) return;
+  const { id, request } = deferredDetail;
+  deferredDetail = null;
+  if (entryDetailRequestSeq === request && activeEntry.value?.id === id && !deletingEntryId.value) void reloadActiveEntry();
+});
+watch(() => activeEntry.value?.id, (id) => {
+  if (id != null || !deferredGallery) return;
+  const type = deferredGallery;
+  deferredGallery = null;
+  if (activeType.value === type) void loadGalleryEntries().catch(() => {
+    // Keep the retained grid on a transient read failure.
+  });
+});
 
 // A successful capability probe can arrive without a Wi-Fi event. Refresh
 // visible data after either transition; never keep an empty online projection
@@ -3120,6 +3226,32 @@ watch(() => [
 ] as const, ([mode, copy, replay], [previousMode, previousCopy, previousReplay]) => {
   if (!startupComplete) return;
   const replayed = replay != null && replay !== previousReplay;
+  const state = props.offlineState;
+  // A page request already resolved against the saved copy. Do not supersede
+  // that exact navigation by issuing the same query in the mode watcher.
+  if (mode === 'offline' && previousMode === 'online' && state?.verifyOnReconnect
+    && pendingGalleryRead === galleryEntriesRequestSeq && !state.connectionPhase
+    && !activeEntry.value && !replayed && copy === previousCopy) {
+    navigationCounts.value = null;
+    return;
+  }
+  // The automatic update publishes a revision only after a changed copy is
+  // installed. Keep the visible local result while it verifies the desktop.
+  if (mode === 'online' && previousMode === 'offline' && state?.verifyOnReconnect
+    && !replayed && copy === previousCopy && !state.pendingCount && !state.failedCount
+    && !state.conflictCount && !state.lastReplayError && !state.lastAutomaticSyncError && !error.value) {
+    void refreshNavigationCounts();
+    return;
+  }
+  if (state?.verifyOnReconnect && editingEntry.value && activeEntry.value
+    && !deletingEntryId.value && (!replayed || activeEntry.value.id > 0)
+    && (replayed || mode !== previousMode || copy !== previousCopy)) {
+    deferredGallery = activeType.value;
+    if (replayed || mode !== previousMode || copy !== state.onlineSaveRevision) {
+      deferredDetail = { id: activeEntry.value.id, request: entryDetailRequestSeq };
+    }
+    return;
+  }
   if (replayed && authorTarget.value) {
     const author = authorTarget.value;
     const reconciled = props.offlineState?.reconciledAuthorIds?.[String(author.authorId)];
@@ -3128,9 +3260,44 @@ watch(() => [
       if (authorView.value) authorPageKey.value += 1;
     }
   }
+  if (!replayed && mode === 'online' && previousMode === mode && copy && copy !== previousCopy
+    && copy === props.offlineState?.onlineSaveRevision && activeEntry.value && !deletingEntryId.value) {
+    deferredGallery = activeType.value;
+    return;
+  }
   if (replayed || (mode !== undefined && mode !== previousMode) || (copy && copy !== previousCopy)) {
+    deferredGallery = null;
     void reloadVisibleSurfaces();
   }
+});
+
+watch(() => props.offlineState?.lastAutomaticSyncError, (failure) => {
+  if (failure && startupComplete && props.offlineState?.verifyOnReconnect
+    && props.offlineState.mode === 'online' && !editingEntry.value) void reloadVisibleSurfaces();
+});
+
+// Workers and replay diagnostics cross the bridge as strings. Keep the original
+// error for diagnostics and never quiet a validation, pairing or storage failure.
+const waitingForNetwork = computed(() => {
+  const state = props.offlineState;
+  const message = state?.lastAutomaticSyncError;
+  if (!message || state?.conflictCount || state?.failedCount || state?.connectionPhase === 'no-copy') return false;
+  return isOfflineTransportError(new Error(message))
+    || /^(Native network unavailable|Failed to fetch|Load failed|HTTP request failed with status 50[234])$/i.test(message);
+});
+const showSyncError = computed(() => {
+  const state = props.offlineState;
+  return state?.lastAutomaticSyncError && !waitingForNetwork.value && !state.conflictCount && !state.failedCount;
+});
+const compactStatus = computed(() => {
+  const state = props.offlineState;
+  if (!state) return '';
+  if (state.conflictCount || state.failedCount || showSyncError.value || state.connectionPhase === 'no-copy') return '';
+  if (state.pendingCount) return t('offline.compactPending', { count: state.pendingCount });
+  if (waitingForNetwork.value) return t('offline.waiting');
+  if (state.automaticSyncPhase) return t('offline.compactSync');
+  if (state.mode === 'offline' || state.connectionPhase === 'switching') return t('offline.compactLocal');
+  return '';
 });
 
 const onlineBackgroundSync = computed(() => {
@@ -3688,6 +3855,7 @@ function handleWindowFocus(): void {
 
 onMounted(() => {
   touchOnly.value = touchOnlyDevice();
+  document.addEventListener('visibilitychange', onDetailVisibilityChange);
   window.addEventListener('focus', handleWindowFocus);
   window.addEventListener('popstate', handlePopState);
   window.addEventListener('keydown', handleGlobalKeydown);
@@ -3699,6 +3867,9 @@ onMounted(() => {
   void (props.startupReady ?? Promise.resolve()).then(start, start);
 });
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onDetailVisibilityChange);
+  resumeRead++;
+  resumeDetail = null;
   window.removeEventListener('focus', handleWindowFocus);
   window.removeEventListener('popstate', handlePopState);
   window.removeEventListener('keydown', handleGlobalKeydown);
@@ -3734,7 +3905,11 @@ onUnmounted(() => {
         />
         <div class="app-title-copy">
           <p class="eyebrow">{{ t('app.tagline') }}</p>
-          <h1>{{ t('gallery.title') }}</h1>
+          <h1>
+            <span class="app-name">{{ t('gallery.title') }}</span>
+            <span v-if="showSaving" class="copy-indicator" data-testid="entry-saving" role="status">{{ t('entry.saving') }}</span>
+            <span v-else-if="compactStatus" class="copy-indicator" data-testid="copy-indicator" aria-hidden="true">{{ compactStatus }}</span>
+          </h1>
           <p class="subtitle">{{ t('gallery.subtitle') }}</p>
         </div>
       </div>
@@ -3866,7 +4041,8 @@ onUnmounted(() => {
         || (props.offlineState?.conflictCount ?? 0) > 0
         || (props.offlineState?.failedCount ?? 0) > 0"
       class="offline-mode-banner"
-      :class="{ 'offline-background-progress': onlineBackgroundSync }"
+      :class="{ 'offline-quiet-status': compactStatus || props.offlineState?.connectionPhase === 'checking'
+        || props.offlineState?.connectionPhase === 'opening-copy' }"
       data-testid="offline-mode-banner"
       role="status"
     >
@@ -3874,12 +4050,13 @@ onUnmounted(() => {
       <span v-else-if="props.offlineState?.automaticSyncPhase" data-testid="offline-auto-sync-status">
         {{ t(props.offlineState.automaticSyncPhase === 'syncing' ? 'offline.autoSyncing' : 'offline.autoUpdating') }}
       </span>
-      <span v-else-if="props.offlineState?.lastAutomaticSyncError" data-testid="offline-auto-sync-error">{{ t('offline.autoSyncError') }}</span>
+      <span v-else-if="showSyncError" data-testid="offline-auto-sync-error">{{ t('offline.autoSyncError') }}</span>
+      <span v-else-if="waitingForNetwork && !props.offlineState?.pendingCount">{{ t('offline.waiting') }}</span>
       <span v-if="props.offlineState?.connectionPhase === 'checking'" data-testid="offline-connection-status">{{ t('offline.checking') }}</span>
       <span v-if="props.offlineState?.connectionPhase === 'switching'" data-testid="offline-connection-status">{{ t('offline.switching') }}</span>
       <span v-if="props.offlineState?.connectionPhase === 'opening-copy'" data-testid="offline-connection-status">{{ t('offline.openingCopy') }}</span>
       <span v-if="props.offlineState?.connectionPhase === 'no-copy'" data-testid="offline-connection-status">{{ t('offline.noCopy') }}</span>
-      <span v-if="props.offlineState?.mode === 'offline' && !props.offlineState?.connectionPhase">{{ t('offline.modeBanner') }}</span>
+      <span v-if="props.offlineState?.mode === 'offline' && !props.offlineState?.connectionPhase && !props.offlineState.pendingCount && !waitingForNetwork && !showSyncError">{{ t('offline.modeBanner') }}</span>
       <span v-if="(props.offlineState?.conflictCount ?? 0) > 0" data-testid="offline-conflict-count">
         {{ t('offline.conflictBanner', { count: props.offlineState?.conflictCount ?? 0 }) }}
       </span>
@@ -4366,6 +4543,7 @@ onUnmounted(() => {
         <article
           v-else-if="activeEntry"
           data-testid="entry-detail"
+          :aria-busy="savingDetail"
           class="entry-detail"
           :data-edit-mode="String(editingEntry)"
         >
@@ -5239,7 +5417,7 @@ onUnmounted(() => {
                       class="remove-tag-button"
                       :data-clear-rating-slot-id="row.slotId"
                       :aria-label="t('rating.clear', { name: row.name })"
-                      @click="clearEntryStars(row.slotId)"
+                      @click="chooseEntryStars(row.slotId, null)"
                     >×</button>
                   </span>
                 </template>
@@ -5718,7 +5896,11 @@ h2 { margin-bottom: 0; }
 .advanced-entry small { color: var(--text-muted); font-weight: 400; font-size: 0.72rem; }
 .advanced-entry:hover, .advanced-entry:focus-visible { border-color: var(--accent); outline: none; }
 .offline-mode-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0 0 0.75rem; padding: 0.65rem 0.85rem; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-subtle)); border-radius: var(--radius-control); color: var(--text-primary); background: color-mix(in srgb, var(--accent-fill) 10%, var(--surface)); font-size: 0.84rem; }
-.offline-background-progress { position: fixed; top: max(4.75rem, calc(env(safe-area-inset-top) + 3.75rem)); left: 50%; z-index: 29; max-width: calc(100vw - 2rem); margin: 0; transform: translateX(-50%); pointer-events: none; box-shadow: var(--shadow-overlay); }
+.copy-indicator { display: inline-block; margin-inline-start: .45em; vertical-align: middle; padding: .2em .45em; border-radius: .45em; font-size: .67rem; line-height: 1.2; color: var(--text-primary); background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.app-title-copy h1 { display: flex; align-items: center; white-space: nowrap; }
+.app-name { overflow: hidden; text-overflow: ellipsis; }
+.copy-indicator { flex: none; }
+.offline-quiet-status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .offline-discard-button, .offline-diagnostics-button, .offline-diagnostics-actions button { padding: 0.3rem 0.55rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); color: var(--text-primary); background: var(--surface); cursor: pointer; }
 .offline-discard-button { margin-left: auto; }
 .offline-diagnostics-button { margin-left: auto; }

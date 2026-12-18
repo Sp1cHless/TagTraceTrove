@@ -1420,6 +1420,23 @@ describe('GalleryApp', () => {
     expect(report).toContain('"activeGeneration": "7"');
   });
 
+  it('keeps transport retries quiet but exposes failures and conflicts', async () => {
+    const state = { mode: 'offline' as const, lastFallbackAt: null, lastAutomaticSyncError: 'Native network unavailable' };
+    const wrapper = mount(GalleryApp, { props: { api: createMemoryApi(), offlineState: state } });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="copy-indicator"]').text()).toBe('Waiting for connection');
+    expect(wrapper.find('[data-testid="offline-auto-sync-error"]').exists()).toBe(false);
+    await wrapper.setProps({ offlineState: { ...state, pendingCount: 2 } });
+    expect(wrapper.get('[data-testid="offline-pending-count"]').text()).toContain('saved on this device');
+    expect(wrapper.get('[data-testid="offline-mode-banner"]').classes()).toContain('offline-quiet-status');
+    await wrapper.setProps({ offlineState: { ...state, lastAutomaticSyncError: 'Pairing authority rejected' } });
+    expect(wrapper.get('[data-testid="offline-auto-sync-error"]').isVisible()).toBe(true);
+    await wrapper.setProps({ offlineState: { ...state, conflictCount: 1, failedCount: 1 } });
+    expect(wrapper.get('[data-testid="offline-conflict-count"]').isVisible()).toBe(true);
+    expect(wrapper.get('[data-testid="offline-failed-count"]').isVisible()).toBe(true);
+    expect(wrapper.find('[data-testid="offline-auto-sync-error"]').exists()).toBe(false);
+  });
+
   it('shows durable pending and conflict counts in the offline banner', async () => {
     const api = createMemoryApi();
     api.discardBlockedOfflineOperations = vi.fn().mockResolvedValue(undefined);
@@ -4158,6 +4175,119 @@ describe('GalleryApp', () => {
     }
   });
 
+  it('refreshes only the foreground detail and protects drafts from late resume responses', async () => {
+    const api = createMemoryApi();
+    const wrapper = mount(GalleryApp, { props: { api } });
+    let hidden = false;
+    const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const resume = () => {
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    try {
+      await flushPromises();
+      await openGalleryType(wrapper);
+      await wrapper.get('[data-entry-id="1"]').trigger('click');
+      await flushPromises();
+      const original = await api.getEntry(1);
+      const detail = vi.spyOn(api, 'getEntry').mockResolvedValue({ ...original, title: 'Desktop' });
+      const grid = vi.spyOn(api, 'queryEntryPage');
+      resume();
+      await flushPromises();
+      expect(wrapper.get('.detail-heading h2').text()).toBe('Desktop');
+      expect(detail).toHaveBeenCalledOnce();
+      expect(grid).not.toHaveBeenCalled();
+      let resolve!: (value: typeof original) => void;
+      detail.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+      resume();
+      await wrapper.get('[data-testid="start-entry-editing"]').trigger('click');
+      await wrapper.get('.detail-heading h2').trigger('dblclick');
+      const input = wrapper.get('[data-testid="entry-title-input"]');
+      await input.setValue('Draft');
+      resolve({ ...original, title: 'Late' });
+      await flushPromises();
+      resume();
+      await flushPromises();
+      expect(detail).toHaveBeenCalledTimes(2);
+      expect((input.element as HTMLInputElement).value).toBe('Draft');
+      await input.trigger('keydown', { key: 'Escape' });
+      expect(wrapper.get('.detail-heading h2').text()).toBe('Desktop');
+      detail.mockResolvedValue({ ...original, title: 'After edit' });
+      await wrapper.get('[data-testid="finish-entry-editing"]').trigger('click');
+      await flushPromises();
+      expect(detail).toHaveBeenCalledTimes(3);
+      expect(wrapper.get('.detail-heading h2').text()).toBe('After edit');
+    } finally {
+      visibility.mockRestore();
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps the visible saved page on reconnect until verification publishes a new revision', async () => {
+    const api = createMemoryApi();
+    const state = { mode: 'offline' as const, verifyOnReconnect: true, lastFallbackAt: null, offlineCopyRevision: '1' };
+    const wrapper = mount(GalleryApp, { props: { api, offlineState: state } });
+    await flushPromises();
+    await openGalleryType(wrapper);
+    expect(wrapper.get('[data-testid="copy-indicator"]').text()).toBe('Offline');
+    expect(wrapper.get('[data-testid="offline-mode-banner"]').classes()).toContain('offline-quiet-status');
+    const grid = vi.spyOn(api, 'queryEntryPage');
+    await wrapper.setProps({ offlineState: { ...state, mode: 'online' } });
+    await flushPromises();
+    expect(grid).not.toHaveBeenCalled();
+    await wrapper.setProps({ offlineState: { ...state, mode: 'online', offlineCopyRevision: '2' } });
+    await flushPromises();
+    expect(grid).toHaveBeenCalledOnce();
+  });
+
+  it('defers a changed reconnect copy while editing until the current detail is ready', async () => {
+    const api = createMemoryApi();
+    const state = { mode: 'online' as const, verifyOnReconnect: true, lastFallbackAt: null, offlineCopyRevision: '1' };
+    const wrapper = mount(GalleryApp, { props: { api, offlineState: state } });
+    await flushPromises();
+    await openGalleryType(wrapper);
+    await openEntryForEditing(wrapper, 1);
+    const detail = vi.spyOn(api, 'getEntry');
+    const grid = vi.spyOn(api, 'queryEntryPage');
+    await wrapper.setProps({ offlineState: { ...state, mode: 'offline' } });
+    await wrapper.setProps({ offlineState: { ...state } });
+    await wrapper.setProps({ offlineState: { ...state, offlineCopyRevision: '2' } });
+    await wrapper.setProps({ offlineState: { ...state, offlineCopyRevision: '3', lastReplaySnapshotSeq: 3 } });
+    await flushPromises();
+    expect(detail).not.toHaveBeenCalled();
+    expect(grid).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="finish-entry-editing"]').trigger('click');
+    await flushPromises();
+    expect(detail).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the editor on a background online save but reloads a manual update and reconnect', async () => {
+    const api = createMemoryApi();
+    const state = { mode: 'online' as const, lastFallbackAt: null, offlineCopyRevision: '1' };
+    const wrapper = mount(GalleryApp, { props: { api, offlineState: state } });
+    await flushPromises();
+    await openGalleryType(wrapper);
+    await openEntryForEditing(wrapper, 1);
+    const detail = vi.spyOn(api, 'getEntry');
+    const grid = vi.spyOn(api, 'queryEntryPage');
+    await wrapper.setProps({ offlineState: { ...state, offlineCopyRevision: '2', onlineSaveRevision: '2' } });
+    await flushPromises();
+    expect(detail).not.toHaveBeenCalled();
+    expect(grid).not.toHaveBeenCalled();
+    await wrapper.setProps({ offlineState: { ...state, offlineCopyRevision: '3' } });
+    await flushPromises();
+    expect(detail).toHaveBeenCalledOnce();
+    await wrapper.setProps({ offlineState: { ...state, mode: 'offline', offlineCopyRevision: '3' } });
+    await flushPromises();
+    detail.mockClear();
+    await wrapper.setProps({ offlineState: { ...state, offlineCopyRevision: '4', onlineSaveRevision: '4' } });
+    await flushPromises();
+    expect(detail).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
   it('deletion refresh ignores an older detail failure and does not reread a deleting Entry', async () => {
     const api = createMemoryApi();
     const wrapper = mount(GalleryApp, { props: { api,
@@ -4600,10 +4730,13 @@ describe('GalleryApp', () => {
 
     expect(wrapper.get('[data-detail-tag-id="12"]').attributes('aria-pressed')).toBe('true');
     const target = wrapper.get('[data-move-selected-tag-to-facet-id="16"]');
+    const detailRead = vi.spyOn(api, 'getEntry');
     await target.trigger('click');
     await flushPromises();
 
     expect(moveEntryTag).toHaveBeenCalledWith(1, 12, 16);
+    expect(detailRead).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-facet-id="16"] [data-detail-tag-id="12"]').exists()).toBe(true);
     expect(wrapper.get('[data-detail-tag-id="12"]').attributes('aria-pressed')).toBe('false');
     expect(wrapper.find('[data-move-selected-tag-to-facet-id="11"]').exists()).toBe(false);
   });
@@ -4625,12 +4758,15 @@ describe('GalleryApp', () => {
   });
 
   it('removes an Entry Tag inline without a dialog', async () => {
-    const wrapper = mount(GalleryApp, { props: { api: createMemoryApi() } });
+    const api = createMemoryApi();
+    const wrapper = mount(GalleryApp, { props: { api } });
     await flushPromises();
     await openEntryForEditing(wrapper, 1);
 
+    const detailRead = vi.spyOn(api, 'getEntry');
     await wrapper.get('[data-remove-entry-tag-id="12"]').trigger('click');
     await flushPromises();
+    expect(detailRead).not.toHaveBeenCalled();
 
     expect(wrapper.get('[data-testid="entry-detail"]').text()).not.toContain('ARPG');
     expect(wrapper.find('[data-facet-id="11"]').exists()).toBe(false);
@@ -4969,6 +5105,40 @@ describe('Facet filter bar', () => {
     await wrapper.get('[data-testid="filter-tag-chip"] .filter-tag-chip__remove').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-testid="filter-tag-chip"]').exists()).toBe(false);
+  });
+
+  it('keeps stars unchanged until save settles and clears slow feedback on failure', async () => {
+    const api = createMemoryApi();
+    const wrapper = mount(GalleryApp, { props: { api } });
+    await flushPromises();
+    await openEntryForEditing(wrapper, 1);
+    await wrapper.get('[data-testid="add-rating-button"]').trigger('click');
+    await wrapper.get('[data-testid="create-rating-form"] input').setValue('Quality');
+    await wrapper.get('[data-testid="create-rating-form"]').trigger('submit');
+    await flushPromises();
+    const row = wrapper.get('[data-rating-slot-id="100"]');
+    const fill = () => row.get('.star-display-fill').attributes('style');
+    const saving = () => wrapper.find('[data-testid="entry-saving"]').exists();
+    let fail!: (error: Error) => void;
+    vi.spyOn(api, 'setEntryRating').mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    vi.useFakeTimers();
+    try {
+      await row.get('[data-set-stars="3.5"]').trigger('click');
+      expect(wrapper.get('[data-testid="entry-detail"]').attributes('aria-busy')).toBe('true');
+      expect(saving()).toBe(false);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(saving()).toBe(true);
+      expect(fill()).toContain('0%');
+      fail(new Error('Local save failed'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(saving()).toBe(false);
+      expect(fill()).toContain('0%');
+      expect(wrapper.text()).toContain('Local save failed');
+    } finally { vi.useRealTimers(); }
+    await row.get('[data-set-stars="3.5"]').trigger('click');
+    await flushPromises();
+    expect(fill()).toContain('70%');
+    expect(saving()).toBe(false);
   });
 
   it('creates a shared rating row and stores half-step stars on the Entry detail', async () => {

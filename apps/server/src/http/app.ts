@@ -445,6 +445,7 @@ function siteprobeProblem(result: { code: number | null; malformed: string[]; st
 }
 
 export interface ApiAppOptions {
+  snapshotExport?: ReturnType<typeof import('../sync/snapshot-export.js').createSnapshotExport>;
   assetRoot?: string;
   /** Live database path, used for the merge backup snapshot. */
   databasePath?: string;
@@ -2161,9 +2162,12 @@ export function createApiApp(database: T3Database, options: ApiAppOptions = {}):
   // --- Offline sync (read-only snapshot, plan §24) ---------------------------
 
   app.get('/api/sync/capabilities', (context) => {
-    return context.json(syncCapabilitiesSchema.parse(
-      buildSyncCapabilities(database, 't3-server-0.1.0'),
-    ));
+    const capabilities = buildSyncCapabilities(database, 't3-server-0.1.0');
+    // Older clients strictly validate the response. Only opted-in probes need the cursor.
+    if (context.req.query('cursor') === '1') {
+      capabilities.changeSeq = Number(database.prepare('SELECT COALESCE(MAX(seq), 0) FROM sync_changes').pluck().get());
+    }
+    return context.json(syncCapabilitiesSchema.parse(capabilities));
   });
 
   app.get('/api/producers/:producerId/sync-identity', (context) => {
@@ -2196,7 +2200,8 @@ export function createApiApp(database: T3Database, options: ApiAppOptions = {}):
 
   app.post('/api/sync/blocks', async (context) => {
     const input = await parseJson(context.req.raw, snapshotBlockRequestSchema);
-    return context.json(readSnapshotBlocks(database, input));
+    return context.json(options.snapshotExport
+      ? await options.snapshotExport.read(input) : readSnapshotBlocks(database, input));
   });
 
   app.get('/api/sync/changes', (context) => {

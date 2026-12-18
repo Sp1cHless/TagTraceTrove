@@ -682,50 +682,63 @@ export function createOfflineLibrary(snapshot: SyncSnapshot): OfflineLibrary {
       })), input.q, input.limit);
   }
 
+  // Each projected library owns its indexes. A new projection cannot reuse
+  // associations or aliases from before an offline edit.
+  function tagIndex<T extends { tagId: number }>(rows: readonly T[], vocabulary: 'entry' | 'producer') {
+    const byTag = new Map<number, T[]>();
+    for (const row of rows) {
+      const group = byTag.get(row.tagId);
+      if (group) group.push(row);
+      else byTag.set(row.tagId, [row]);
+    }
+    return { byTag, aliases: relationAliases(vocabulary, false) };
+  }
+  let entryIndex: ReturnType<typeof tagIndex<typeof payload.entryTags[number]>> | undefined;
+  let producerIndex: ReturnType<typeof tagIndex<typeof payload.producerTagAssignments[number]>> | undefined;
+
   function suggestTags(input: TagSuggestionQuery): RelationSuggestionDto[] {
+    const query = normalizeTag(input.q);
+    if (!query) return [];
     const entryVocabulary = input.vocabulary === 'entry';
-    const aliases = relationAliases(input.vocabulary, false);
+    const { byTag, aliases } = entryVocabulary
+      ? entryIndex ??= tagIndex(payload.entryTags, 'entry')
+      : producerIndex ??= tagIndex(payload.producerTagAssignments, 'producer');
     const excluded = new Set(input.excludeIds);
     const tagRows = entryVocabulary ? payload.tags : payload.producerTags;
     return rankRelationSuggestions(tagRows.flatMap((tag) => {
       if (excluded.has(tag.id)) return [];
-      const assignments = entryVocabulary
-        ? payload.entryTags.filter((row) => row.tagId === tag.id)
-        : payload.producerTagAssignments.filter((row) => row.tagId === tag.id);
-      if (assignments.length === 0) return [];
-      const visible = assignments.filter((row) => {
-        if (input.includeNsfw !== 'false') return true;
-        if (entryVocabulary && 'entryId' in row) {
-          return !(galleryNsfw.get(entriesById.get(row.entryId)?.type ?? '') ?? false);
+      const names = aliases.get(tag.normalizedName);
+      // All shared ranking tiers require a substring in the name or an alias.
+      if (!normalizeTag(tag.name).includes(query) && !names?.some(name => normalizeTag(name).includes(query))) return [];
+      const assignments = byTag.get(tag.id);
+      if (!assignments) return [];
+      let visible = input.includeNsfw !== 'false';
+      const total = new Set<number>();
+      const context = new Set<number>();
+      for (const row of assignments) {
+        if ('entryId' in row) {
+          const type = entriesById.get(row.entryId)?.type;
+          total.add(row.entryId);
+          visible ||= !galleryNsfw.get(type ?? '');
+          if ((input.facetId !== undefined || input.entryType !== undefined)
+            && (input.facetId === undefined || row.facetId === input.facetId)
+            && (input.entryType === undefined || type === input.entryType)) context.add(row.entryId);
+        } else {
+          const ids = producerEntryIds.get(row.producerId) ?? [];
+          total.add(row.producerId);
+          visible ||= !ids.some(id => galleryNsfw.get(entriesById.get(id)?.type ?? ''));
+          if (input.entryType !== undefined && ids.some(id => entriesById.get(id)?.type === input.entryType)) {
+            context.add(row.producerId);
+          }
         }
-        if (!entryVocabulary && 'producerId' in row) {
-          return !(producerEntryIds.get(row.producerId) ?? []).some((entryId) => (
-            galleryNsfw.get(entriesById.get(entryId)?.type ?? '') ?? false
-          ));
-        }
-        return false;
-      });
-      if (visible.length === 0 && input.includeNsfw === 'false') return [];
-      const sameContextUsageCount = entryVocabulary
-        ? new Set(payload.entryTags.filter((row) => row.tagId === tag.id
-          && (input.facetId === undefined || row.facetId === input.facetId)
-          && (input.entryType === undefined || entriesById.get(row.entryId)?.type === input.entryType))
-          .map((row) => row.entryId)).size
-        : input.entryType === undefined ? 0 : new Set(payload.producerTagAssignments
-          .filter((row) => row.tagId === tag.id
-            && (producerEntryIds.get(row.producerId) ?? []).some((entryId) => (
-              entriesById.get(entryId)?.type === input.entryType
-            )))
-          .map((row) => row.producerId)).size;
+      }
+      if (!visible) return [];
       return [{
         id: tag.id,
         name: tag.name,
-        aliases: aliases.get(tag.normalizedName) ?? [],
-        sameContextUsageCount: entryVocabulary && input.facetId === undefined && input.entryType === undefined
-          ? 0 : sameContextUsageCount,
-        totalUsageCount: new Set(assignments.map((row) => (
-          'entryId' in row ? row.entryId : row.producerId
-        ))).size,
+        aliases: names ?? [],
+        sameContextUsageCount: context.size,
+        totalUsageCount: total.size,
       }];
     }), input.q, input.limit);
   }

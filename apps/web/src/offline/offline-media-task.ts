@@ -21,6 +21,7 @@ export async function cancelMediaPreload(store: SnapshotStore): Promise<void> {
 }
 
 export async function startMediaPreload(options: {
+  installed?: { generationId: number; mediaRefs: string[] };
   store: SnapshotStore;
   assetUrl(ref: string): string;
   cacheStorage: { open(name: string): Promise<{ match(key: RequestInfo | URL): Promise<Response | undefined>; put(key: RequestInfo | URL, value: Response): Promise<void> }> };
@@ -76,17 +77,20 @@ export async function startMediaPreload(options: {
     const choiceIsCurrent = async (): Promise<boolean> => revision === token
       && await options.store.readMeta(KEY) === raw;
     while (await choiceIsCurrent()) {
-      const active = await readActiveSnapshot(options.store);
+      const hint = options.installed;
+      const active = hint && await options.store.readMeta(ACTIVE_GENERATION_KEY) === String(hint.generationId)
+        ? { generationId: hint.generationId, snapshot: hint }
+        : await readActiveSnapshot(options.store);
       if (!active) return null;
-      const { snapshot } = active;
+      const mediaRefs = 'payload' in active.snapshot ? active.snapshot.payload.mediaRefs : active.snapshot.mediaRefs;
       const generation = String(active.generationId);
       // The generation pointer is the whole per-reference test: rebuilding the
       // snapshot here would re-parse the entire library for every media item.
       const isCurrent = async () => await choiceIsCurrent()
         && await options.store.readMeta(ACTIVE_GENERATION_KEY) === generation;
       const refs = choice.mode === 'metadata' ? [] : choice.mode === 'thumbnails'
-        ? snapshot.payload.mediaRefs
-        : (choice.selectedRefs ?? []).filter((ref) => snapshot.payload.mediaRefs.includes(ref));
+        ? mediaRefs
+        : (choice.selectedRefs ?? []).filter((ref) => mediaRefs.includes(ref));
       if (!await isCurrent()) continue;
       const result = await cacheSnapshotMedia(refs, {
         assetUrl: options.assetUrl, cacheStorage: options.cacheStorage,

@@ -12,14 +12,15 @@ export interface SnapshotDeltaApi {
 export interface SnapshotCandidate { snapshot:SyncSnapshot; acknowledgement?:SyncAckRequest; unchanged?: true }
 /** A missing/expired server-owned baseline is a verified FULL fetch, not a delta. */
 export async function fetchSnapshotCandidate(api:SnapshotDeltaApi,base:ActiveSnapshot|null,
-  capabilities:SyncCapabilities,clientId:string,media: 'none' | 'thumbnails' = 'thumbnails', allowUnchanged = false):Promise<SnapshotCandidate> {
+  capabilities:SyncCapabilities,clientId:string,media: 'none' | 'thumbnails' = 'thumbnails', allowUnchanged = false,
+  trace?: import('./performance-log.js').PerformanceTrace):Promise<SnapshotCandidate> {
   if (!base || !api.ackSnapshotDelta
     || base.snapshot.header.libraryId!==capabilities.libraryId || base.snapshot.header.syncEpoch!==capabilities.syncEpoch
     || capabilities.syncProtocolVersion!==1 || base.snapshot.header.changeSeq===undefined
     || !(await verifyChecksum(base.snapshot,base.snapshot.header.checksum))) return {snapshot:await api.fetchSyncSnapshot({media})};
   if (capabilities.featureFlags.snapshotBlocks === true && api.fetchSnapshotBlocks) {
     try {
-      const result = await fetchBlockSnapshotCandidate(request => api.fetchSnapshotBlocks!(request), base.snapshot, capabilities, clientId, media, allowUnchanged);
+      const result = await fetchBlockSnapshotCandidate(request => api.fetchSnapshotBlocks!(request), base.snapshot, capabilities, clientId, media, allowUnchanged, trace);
       if (result) return result;
     } catch (cause) {
       if (!(cause instanceof Error && 'status' in cause
@@ -27,6 +28,7 @@ export async function fetchSnapshotCandidate(api:SnapshotDeltaApi,base:ActiveSna
           || (cause.status === 409 && cause.message === 'Snapshot blocks exceed transfer limit')))) throw cause;
     }
   }
+  trace?.step('legacy');
   if (!api.fetchSnapshotDelta || capabilities.featureFlags.completeSnapshotDelta !== true) return { snapshot: await api.fetchSyncSnapshot({ media }) };
   // The persisted user choice controls manifests; originals remain explicit preload work.
   const request:SyncDeltaRequest={libraryId:capabilities.libraryId,syncEpoch:capabilities.syncEpoch,
@@ -92,23 +94,36 @@ export async function retryPendingSnapshotAck(api:SnapshotDeltaApi,store:Snapsho
     return;
   }
   if (!await verifyChecksum(active.snapshot,active.snapshot.header.checksum)) throw new Error('Installed snapshot checksum mismatch');
+  await sendVerifiedAck(api,store,active,raw,body,parsed.snapshot);
+}
+
+async function sendVerifiedAck(api:SnapshotDeltaApi,store:SnapshotStore,active:ActiveSnapshot,raw:string,body:SyncAckRequest,bytes:string) {
+  if (!api.ackSnapshotDelta || !store.compareSnapshotMeta) throw new Error('Acknowledgement requires atomic storage and transport');
   // Digest work yields: revalidate pointer, exact bytes AND tuple atomically afterwards.
-  if (!await store.compareSnapshotMeta(active,PENDING_SNAPSHOT_ACK_KEY,raw,raw,body.clientId)) throw new Error('Installed snapshot or device changed before acknowledgement');
+  if (!await store.compareSnapshotMeta(active,PENDING_SNAPSHOT_ACK_KEY,raw,raw,body.clientId,bytes)) throw new Error('Installed snapshot or device changed before acknowledgement');
   const response=await api.ackSnapshotDelta(body);
   if (!Number.isSafeInteger(response.ackSeq) || response.ackSeq<body.cursorSeq) throw new Error('Snapshot acknowledgement was rejected');
-  await store.compareSnapshotMeta(active,PENDING_SNAPSHOT_ACK_KEY,raw,null,body.clientId);
+  await store.compareSnapshotMeta(active,PENDING_SNAPSHOT_ACK_KEY,raw,null,body.clientId,bytes);
 }
 /** Read back the committed candidate. Loss keeps the pending tuple and fails this Update. */
 export async function acknowledgeSnapshotCandidate(api:SnapshotDeltaApi,store:SnapshotStore,
-  candidate:SnapshotCandidate,generationId:number,revision?:string):Promise<void> {
+  candidate:SnapshotCandidate,generationId:number,revision?:string,readBack?:ActiveSnapshot):Promise<void> {
   if (!candidate.acknowledgement || !api.ackSnapshotDelta) return;
-  const active=await readActiveSnapshot(store);
+  const active=readBack ?? await readActiveSnapshot(store);
+  const bytes = JSON.stringify(candidate.snapshot);
   if (!active || (revision !== undefined && active.revision !== revision) || active.generationId!==generationId
-    || JSON.stringify(active.snapshot)!==JSON.stringify(candidate.snapshot)
+    || JSON.stringify(active.snapshot)!==bytes
     || !(await verifyChecksum(active.snapshot,active.snapshot.header.checksum))) throw new Error('Activated snapshot changed before acknowledgement');
   const raw=await store.readMeta(PENDING_SNAPSHOT_ACK_KEY);
   if (raw===null) throw new Error('Snapshot acknowledgement was not durably installed');
-  const pending=JSON.parse(raw) as {generationId:number;body:unknown};
-  if (pending.generationId!==generationId || JSON.stringify(pending.body)!==JSON.stringify(candidate.acknowledgement)) throw new Error('Snapshot acknowledgement tuple changed');
-  await retryPendingSnapshotAck(api,store);
+  // The pending bytes must equal the freshly verified active snapshot. Recovery
+  // after a lost response still validates the persisted snapshot independently.
+  const pending=JSON.parse(raw) as {generationId:number;body:unknown;snapshot:string;revision?:string};
+  const body=syncAckRequestSchema.parse(pending.body);
+  const header=active.snapshot.header;
+  if (!Number.isSafeInteger(generationId) || generationId < 1 || pending.generationId!==generationId
+    || (pending.revision ?? '0') !== (active.revision ?? '0') || pending.snapshot!==bytes
+    || body.libraryId!==header.libraryId || body.syncEpoch!==header.syncEpoch || body.cursorSeq!==header.changeSeq
+    || JSON.stringify(pending.body)!==JSON.stringify(candidate.acknowledgement)) throw new Error('Snapshot acknowledgement tuple changed');
+  await sendVerifiedAck(api,store,active,raw,body,bytes);
 }

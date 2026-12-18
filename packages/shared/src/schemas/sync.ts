@@ -45,6 +45,7 @@ export type SyncChangesQuery = z.infer<typeof syncChangesQuerySchema>;
 export type SyncAckRequest = z.infer<typeof syncAckRequestSchema>;
 
 export const syncCapabilitiesSchema = z.strictObject({
+  changeSeq: z.number().int().nonnegative().optional(),
   libraryId: z.string().trim().min(1),
   syncEpoch: z.string().trim().min(1),
   sqliteSchemaVersion: z.number().int().positive(),

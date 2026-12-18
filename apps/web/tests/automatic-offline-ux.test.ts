@@ -4,7 +4,50 @@ import { flushPromises, mount } from '@vue/test-utils';
 import type { GalleryApi } from '../src/api/gallery.js';
 import { createMemorySnapshotStore } from '../src/offline/snapshot-store.js';
 import type { OfflineApiState } from '../src/offline/offline-api.js';
-import { createAutomaticOfflineSync } from '../src/offline/automatic-sync.js';
+import { createAutomaticOfflineSync, createDesktopChangeCheck } from '../src/offline/automatic-sync.js';
+import { createSaveRefresh } from '../src/offline/save-refresh.js';
+
+it('defers only pending saves on interaction and keeps the original deadline', () => {
+  vi.useFakeTimers();
+  try {
+    const refresh = vi.fn();
+    const timer = createSaveRefresh(refresh);
+    timer.interact();
+    expect(vi.getTimerCount()).toBe(0);
+    timer.schedule();
+    for (let i = 0; i < 7; i++) {
+      vi.advanceTimersByTime(1000);
+      timer.interact();
+    }
+    vi.advanceTimersByTime(999);
+    expect(refresh).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    timer.interact();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('coalesces online edits until idle and bounds continuous editing', () => {
+  vi.useFakeTimers();
+  try {
+    const refresh = vi.fn();
+    const timer = createSaveRefresh(refresh);
+    for (let i = 0; i < 10; i++) {
+      timer.schedule();
+      expect(timer.waiting()).toBe(true);
+      vi.advanceTimersByTime(800);
+    }
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(timer.waiting()).toBe(false);
+    timer.schedule();
+    vi.advanceTimersByTime(1799);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
 import OfflineLibrarySettings from '../src/components/OfflineLibrarySettings.vue';
 const download = vi.hoisted(() => vi.fn());
 vi.mock('../src/offline/offline-sync.js', () => ({ downloadOfflineSnapshot: download, clearOfflineSnapshot: vi.fn() }));
@@ -19,6 +62,45 @@ async function fixture(saved = true) {
   return {store,state,api,sync:createAutomaticOfflineSync({store,state,api})};
 }
 afterEach(()=>{vi.clearAllMocks();vi.unstubAllGlobals();});
+it('checks only the matching installed copy, follows a new revision and uses the background worker', async () => {
+  const {store, state, api} = await fixture();
+  const check = createDesktopChangeCheck(store);
+  const probe = {libraryId:'library',syncEpoch:'epoch',sqliteSchemaVersion:41,snapshotFormatVersion:2,
+    syncProtocolVersion:1,serverBuild:'test',featureFlags:{snapshotBlocks:true}};
+  expect(await check(probe)).toBe(false);
+  expect(await check({...probe,changeSeq:0})).toBe(false);
+  expect(await check({...probe,changeSeq:1,syncEpoch:'other'})).toBe(false);
+  expect(await check({...probe,changeSeq:1,libraryId:'other'})).toBe(false);
+  expect(await check({...probe,changeSeq:1})).toBe(true);
+  const backgroundCopy = vi.fn(async () => ({status:'updated' as const,revision:'1',generationId:2,mediaRefs:[]}));
+  await createAutomaticOfflineSync({store,state,api,backgroundCopy})(false,true);
+  expect(backgroundCopy).toHaveBeenCalledTimes(1);
+  expect(api.flushOfflineOutbox).not.toHaveBeenCalled();
+  await store.writeMeta('snapshotRevision','1');
+  await store.writeMeta('installedSnapshotCursor', JSON.stringify({...probe,revision:'1',changeSeq:2}));
+  expect(await check({...probe,changeSeq:2})).toBe(false);
+  expect(await check({...probe,changeSeq:3})).toBe(true);
+  await store.clearSnapshot!();
+  expect(await check({...probe,changeSeq:4})).toBe(false);
+});
+it('offloads ordinary saves once, retries worker failure and keeps reconnect on the replay path', async () => {
+  const f = await fixture();
+  const backgroundCopy = vi.fn(async () => ({
+    status: 'updated' as const, revision: '8', generationId: 8, mediaRefs: [],
+  })).mockRejectedValueOnce(new Error('interrupted'));
+  const sync = createAutomaticOfflineSync({ ...f, backgroundCopy });
+  f.state.offlineRefreshRequest = 1;
+  await sync(false);
+  expect(f.state.lastAutomaticSyncError).toBe('interrupted');
+  await sync(false);
+  await sync(false);
+  expect(f.state.onlineSaveRevision).toBe('8');
+  expect(download).not.toHaveBeenCalled();
+  await sync(true);
+  expect(backgroundCopy).toHaveBeenCalledTimes(2);
+  expect(f.api.flushOfflineOutbox).toHaveBeenCalledOnce();
+  expect(download).toHaveBeenCalledOnce();
+});
 it('automatic offline UX syncs before refreshing even without queued edits, and stays silent on idle heartbeats',async()=>{
   const f=await fixture();const phases:string[]=[];
   f.api.flushOfflineOutbox=vi.fn(async()=>{phases.push(f.state.automaticSyncPhase!);});

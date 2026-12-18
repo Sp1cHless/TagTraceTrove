@@ -454,7 +454,7 @@ export interface GalleryApi {
   getEntry(entryId: number): Promise<EntryDetailResponse>;
   listEntrySources(entryId: number): Promise<EntrySourceRecordDto[]>;
   listSourceLibrary(): Promise<SourceLibraryRecordDto[]>;
-  getSyncCapabilities(options?: { replay?: boolean; onResponse?: () => void }): Promise<SyncCapabilities>;
+  getSyncCapabilities(options?: { replay?: boolean; onResponse?: () => void; cursor?: boolean }): Promise<SyncCapabilities>;
   getEntrySyncIdentity?(entryId: number): Promise<SyncEntryIdentity>;
   getAuthorSyncIdentity?(authorId: number): Promise<SyncEntryIdentity>;
   getEntryConversionContext?(entryId:number):Promise<import('@t3/shared').SyncEntryConversionContext>;
@@ -1046,8 +1046,8 @@ export function createGalleryApi(
     async listSourceLibrary() {
       return sourceLibraryRecordSchema.array().parse(await client.request('source-library'));
     },
-    async getSyncCapabilities() {
-      return syncCapabilitiesSchema.parse(await client.request('sync/capabilities'));
+    async getSyncCapabilities(options) {
+      return syncCapabilitiesSchema.parse(await client.request('sync/capabilities', options?.cursor ? { query: { cursor: 1 } } : {}));
     },
     async getEntryConversionContext(entryId) {
       const {syncEntryConversionContextSchema}=await import('@t3/shared');

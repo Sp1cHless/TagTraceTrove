@@ -1,4 +1,4 @@
-import { snapshotState, nextSnapshotRevision, SNAPSHOT_REVISION_KEY, type SnapshotState, type SnapshotStore } from './snapshot-store.js';
+import { snapshotState, nextSnapshotRevision, SNAPSHOT_REVISION_KEY, SNAPSHOT_CURSOR_KEY, type SnapshotState, type SnapshotStore } from './snapshot-store.js';
 import { planPendingWorkRestore, RESTORE_CLIENT_KEY, type AtomicPendingWorkStore } from './pending-work-restore.js';
 import {
   operationFingerprint,
@@ -12,6 +12,16 @@ import { LOCAL_FINAL_STATE_KEY, planLocalFinalState, readLocalFinalState, orderL
 
 const DATABASE_VERSION = 3;
 const GENERATIONS_STORE = 'snapshotGenerations';
+const BASE_TOKEN = 'snapshotContentToken';
+const newBaseToken = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
+
+// Only the shared read path exposes these objects. Transactional captures
+// still return independent mutable copies.
+function freezeTree(value: unknown): void {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  for (const child of Object.values(value)) freezeTree(child);
+}
 const META_STORE = 'meta';
 const OUTBOX_STORE = 'outbox';
 const MEDIA_OUTBOX_STORE = 'mediaOutbox';
@@ -40,6 +50,43 @@ export function createIndexedDbOfflineStore(
   if (factory === undefined) throw new Error('IndexedDB is unavailable');
   const databaseName = options.databaseName ?? DEFAULT_OFFLINE_DATABASE_NAME;
   let databasePromise: Promise<IDBDatabase> | null = null;
+  let base: { pointer: unknown; token: unknown; snapshot: NonNullable<SnapshotState['active']>['snapshot'] } | undefined;
+
+  // Validate the content identity inside the caller's transaction, including
+  // writes by another WebView/worker and reuse of a cleared generation ID.
+  function withBase(tx: IDBTransaction, ready: (state: SnapshotState) => void) {
+    const meta = tx.objectStore(META_STORE);
+    const pointer = meta.get('activeGeneration');
+    const revision = meta.get(SNAPSHOT_REVISION_KEY);
+    const token = meta.get(BASE_TOKEN);
+    token.onsuccess = () => {
+      const rev = revision.result ?? '0';
+      if (base && base.pointer === pointer.result && base.token === token.result) {
+        ready({ revision: rev, active: { generationId: Number(pointer.result), revision: rev, snapshot: base.snapshot } });
+        return;
+      }
+      const raw = tx.objectStore(GENERATIONS_STORE).get(Number(pointer.result) || 0);
+      raw.onsuccess = () => {
+        const state = snapshotState(pointer.result, raw.result, rev);
+        if (state.active) {
+          freezeTree(state.active.snapshot);
+          base = { pointer: pointer.result, token: token.result, snapshot: state.active.snapshot };
+        } else base = undefined;
+        ready(state);
+      };
+    };
+  }
+
+  async function changeGeneration(change: (store: IDBObjectStore) => void) {
+    const database = await open();
+    return new Promise<void>((resolve, reject) => {
+      const tx = database.transaction([META_STORE, GENERATIONS_STORE], 'readwrite');
+      tx.objectStore(META_STORE).put(newBaseToken(), BASE_TOKEN);
+      change(tx.objectStore(GENERATIONS_STORE));
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('Generation change aborted'));
+    });
+  }
 
   function open(): Promise<IDBDatabase> {
     if (databasePromise !== null) return databasePromise;
@@ -131,13 +178,12 @@ export function createIndexedDbOfflineStore(
       return new Promise<void>((resolve,reject)=>{
         const tx=database.transaction([META_STORE,GENERATIONS_STORE,OUTBOX_STORE,MEDIA_OUTBOX_STORE],'readwrite');
         const meta=tx.objectStore(META_STORE),outbox=tx.objectStore(OUTBOX_STORE),media=tx.objectStore(MEDIA_OUTBOX_STORE);
-        const pointer=meta.get('activeGeneration'),revision=meta.get(SNAPSHOT_REVISION_KEY),control=meta.get(LOCAL_FINAL_STATE_KEY);
-        const rows=outbox.getAll(),images=media.getAll();let raw:IDBRequest|undefined;let error:unknown;let applied=false;
-        const apply=()=>{
-          if(applied || !raw || [raw,revision,control,rows,images].some(request=>request.readyState!=='done'))return;
-          applied=true;
+        const control=meta.get(LOCAL_FINAL_STATE_KEY);
+        const rows=outbox.getAll(),images=media.getAll();let error:unknown;
+        // IndexedDB processes these requests before the identity check.
+        withBase(tx, state => {
           try{
-            const snapshot=snapshotState(pointer.result,raw.result,revision.result).active?.snapshot??null;
+            const snapshot=state.active?.snapshot??null;
             const plan=planLocalFinalState(snapshot,(rows.result as Array<{operation:PendingSyncOperation}>).map(row=>row.operation),images.result,control.result,change);
             if(rebase)plan.operations=rebase(snapshot,plan.operations,plan.media,plan.local);
             outbox.clear();for(const operation of plan.operations)outbox.add({opId:operation.opId,fingerprint:operationFingerprint(operation),operation});
@@ -146,12 +192,20 @@ export function createIndexedDbOfflineStore(
             for(const id of previous.keys())if(!retained.has(id))media.delete(id);
             for(const image of plan.media){const old=previous.get(image.uploadId);if(!old || mediaQueueIdentity([old])!==mediaQueueIdentity([image]))media.put(image);}
             meta.put(JSON.stringify(plan.local),LOCAL_FINAL_STATE_KEY);
-            meta.put(nextSnapshotRevision(revision.result as string|undefined),SNAPSHOT_REVISION_KEY);
+            meta.put(nextSnapshotRevision(state.revision),SNAPSHOT_REVISION_KEY);
           }catch(cause){error=cause;tx.abort();}
-        };
-        revision.onsuccess=control.onsuccess=rows.onsuccess=images.onsuccess=apply;
-        pointer.onsuccess=()=>{raw=tx.objectStore(GENERATIONS_STORE).get(Number(pointer.result)||0);raw.onsuccess=apply;};
+        });
         tx.oncomplete=()=>resolve();tx.onerror=tx.onabort=()=>reject(error??tx.error??new Error('Local edit transaction aborted'));
+      });
+    },
+    async readSharedActive() {
+      const database = await open();
+      return new Promise<SnapshotState['active']>((resolve, reject) => {
+        const tx = database.transaction([META_STORE, GENERATIONS_STORE], 'readonly');
+        let active: SnapshotState['active'] = null;
+        withBase(tx, state => { active = state.active; });
+        tx.oncomplete = () => resolve(active);
+        tx.onabort = () => reject(tx.error ?? new Error('Snapshot read aborted'));
       });
     },
     async captureSnapshot() {
@@ -256,13 +310,14 @@ export function createIndexedDbOfflineStore(
           transaction.objectStore(META_STORE).put('0', 'activeGeneration');
           transaction.objectStore(META_STORE).delete('pendingSnapshotAck');
           transaction.objectStore(GENERATIONS_STORE).clear();
+          transaction.objectStore(META_STORE).put(newBaseToken(), BASE_TOKEN);
         }
         operations.onsuccess = media.onsuccess = revision.onsuccess = local.onsuccess = clear;
         transaction.oncomplete = () => resolve();
         transaction.onerror = transaction.onabort = () => reject(explicitError ?? transaction.error ?? new Error('Snapshot Clear aborted'));
       });
     },
-    async compareSnapshotMeta(expectedActive, key, expected, value, clientId) {
+    async compareSnapshotMeta(expectedActive, key, expected, value, clientId, verifiedBytes) {
       const database = await open();
       return new Promise<boolean>((resolve, reject) => {
         const transaction = database.transaction([META_STORE, GENERATIONS_STORE], 'readwrite');
@@ -273,9 +328,11 @@ export function createIndexedDbOfflineStore(
           if (!raw || raw.readyState !== 'done' || stored.readyState !== 'done' || client.readyState !== 'done' || revision.readyState !== 'done') return;
           if (expectedActive?.revision !== undefined && (revision.result ?? '0') !== expectedActive.revision) return;
           if ((clientId !== undefined && client.result !== clientId) || (stored.result ?? null) !== expected || (expectedActive
-            ? active.result !== String(expectedActive.generationId) || raw.result !== JSON.stringify(expectedActive.snapshot)
+            ? active.result !== String(expectedActive.generationId) || raw.result !== (verifiedBytes ?? JSON.stringify(expectedActive.snapshot))
             : active.result !== undefined && active.result !== '0')) return;
-          result = true; if (value === null) meta.delete(key); else meta.put(value, key);
+          result = true;
+          if (value === expected) return; // Verification only: do not rewrite the full pending snapshot.
+          if (value === null) meta.delete(key); else meta.put(value, key);
         }
         stored.onsuccess = client.onsuccess = revision.onsuccess = compare;
         active.onsuccess = () => { raw = generations.get(Number(active.result) || 0); raw.onsuccess = compare; };
@@ -283,7 +340,7 @@ export function createIndexedDbOfflineStore(
         transaction.onabort = transaction.onerror = () => reject(transaction.error ?? new Error('Snapshot metadata comparison aborted'));
       });
     },
-    async installSnapshot(base,value,acknowledgement,expectedRevision=base?.revision,clientId=acknowledgement?.clientId,discardPrevious=false) {
+    async installSnapshot(base,value,acknowledgement,expectedRevision=base?.revision,clientId=acknowledgement?.clientId,discardPrevious=false,cursor) {
       const database=await open();
       return new Promise<{generationId:number;prunedGenerations:number[];revision:string}|null>((resolve,reject)=>{
         // Serialize activation with restore/enqueue/media work. No pending row is removed.
@@ -308,7 +365,9 @@ export function createIndexedDbOfflineStore(
           result=Math.max(0,...keys.result.filter((key):key is number=>typeof key==='number'))+1;
           installedRevision=nextSnapshotRevision(revision.result as string | undefined);
           meta.put(installedRevision,SNAPSHOT_REVISION_KEY);
+          meta.put(JSON.stringify({ revision: installedRevision, ...cursor }), SNAPSHOT_CURSOR_KEY);
           generations.add(value,result); meta.put(String(result),'activeGeneration');
+          meta.put(newBaseToken(), BASE_TOKEN);
           if (acknowledgement) meta.put(JSON.stringify({generationId:result,snapshot:value,body:acknowledgement,revision:installedRevision}),'pendingSnapshotAck');
           for (const key of keys.result) if (key !== result && (discardPrevious || key !== base?.generationId)) {
             generations.delete(key); if (typeof key === 'number') prunedGenerations.push(key);
@@ -327,14 +386,14 @@ export function createIndexedDbOfflineStore(
         .sort((left, right) => left - right);
     },
     async writeGeneration(generationId, value) {
-      await transact(GENERATIONS_STORE, 'readwrite', (store) => store.put(value, generationId));
+      await changeGeneration(store => store.put(value, generationId));
     },
     async readGeneration(generationId) {
       const value = await transact(GENERATIONS_STORE, 'readonly', (store) => store.get(generationId));
       return typeof value === 'string' ? value : null;
     },
     async deleteGeneration(generationId) {
-      await transact(GENERATIONS_STORE, 'readwrite', (store) => store.delete(generationId));
+      await changeGeneration(store => store.delete(generationId));
     },
     async readMeta(key) {
       const value = await transact(META_STORE, 'readonly', (store) => store.get(key));

@@ -344,7 +344,7 @@ describe('offline-aware Gallery API', () => {
     expect(await store.readMeta(ACTIVE_GENERATION_KEY)).toBe('1');
   });
 
-  it('keeps the disconnect message visible until the local copy has opened', async () => {
+  it('finishes heartbeat disconnect without waiting for another page read', async () => {
     const store = await populatedOfflineStore();
     const online = { listGalleries: vi.fn() } as unknown as GalleryApi;
     const state = { mode: 'online' as 'online' | 'offline', lastFallbackAt: null as string | null,
@@ -352,7 +352,8 @@ describe('offline-aware Gallery API', () => {
     const api = createOfflineAwareGalleryApi(online, store, { state });
 
     await expect(api.preferOfflineSnapshot?.('disconnect')).resolves.toBe(true);
-    expect(state.connectionPhase).toBe('switching');
+    expect(state.mode).toBe('offline');
+    expect(state.connectionPhase).toBeNull();
     await expect(api.listGalleries()).resolves.toHaveLength(1);
     expect(state.connectionPhase).toBeNull();
     expect(online.listGalleries).not.toHaveBeenCalled();
@@ -411,6 +412,50 @@ describe('offline-aware Gallery API', () => {
     await api.replayOfflineOperations?.();
     expect(replaySyncOperation).toHaveBeenCalledOnce();
     expect((await store.list())[0]?.status).toBe('conflict');
+  });
+
+  it('uses a verified copy for stalled navigation without adopting a late response', async () => {
+    vi.useFakeTimers();
+    try {
+      const state = { mode: 'online' as 'online' | 'offline', lastFallbackAt: null };
+      let finish!: (entry: { title: string }) => void;
+      const online = {
+        getEntry: () => new Promise(resolve => { finish = resolve; }),
+        queryEntryPage: () => new Promise(() => {}),
+        getSyncCapabilities: vi.fn(() => new Promise(() => {})),
+      } as unknown as GalleryApi;
+      const api = createOfflineAwareGalleryApi(online, await populatedStore(), {
+        state, fastNavigation: true, nativeShellLibraryId: async () => 'library-1',
+      });
+      const detail = api.getEntry(1);
+      const page = api.queryEntryPage({
+        entryType: 'game', conditions: [], authorIds: [], ratingConditions: [], ratingSort: null,
+        usageConditions: [], usageSort: null, sort: 'date-desc', page: 1, pageSize: 30,
+      });
+      await vi.advanceTimersByTimeAsync(650);
+      expect((await detail).title).toBe('Offline Entry');
+      expect((await page).items[0]?.title).toBe('Offline Entry');
+      expect(online.getSyncCapabilities).toHaveBeenCalledOnce();
+      finish({ title: 'late' });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(state.mode).toBe('offline');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['reachable', 'different library', 'missing copy'])('keeps waiting for a slow online detail when %s', async reason => {
+    vi.useFakeTimers();
+    try {
+      const online = {
+        getEntry: () => new Promise(resolve => setTimeout(() => resolve({ title: 'remote' }), 900)),
+        getSyncCapabilities: () => reason === 'reachable' ? Promise.resolve({}) : new Promise(() => {}),
+      } as unknown as GalleryApi;
+      const api = createOfflineAwareGalleryApi(online, reason === 'missing copy' ? createMemorySnapshotStore() : await populatedStore(), {
+        fastNavigation: true, nativeShellLibraryId: async () => reason === 'different library' ? 'different' : 'library-1',
+      });
+      const detail = api.getEntry(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await detail).title).toBe('remote');
+    } finally { vi.useRealTimers(); }
   });
 
   it('bounds stalled online reads and shows a transition while the local copy opens', async () => {
@@ -666,6 +711,80 @@ describe('offline-aware Gallery API', () => {
 
     await expect(api.deleteEntry(1)).rejects.toThrow('durable local queue');
     expect(online.deleteEntry).not.toHaveBeenCalled();
+  });
+
+  it('keeps a cold-start title and rating visible and orders an append behind reconnect replay', async () => {
+    const store = await populatedOfflineStore();
+    await store.writeMeta('capability.offlineEntryRating', '1');
+    const online = {
+      getEntry: vi.fn().mockResolvedValue({ id: 1, title: 'Old desktop' }),
+      updateEntry: vi.fn(), setEntryRating: vi.fn(),
+      getSyncCapabilities: vi.fn().mockResolvedValue({
+        libraryId: 'library-1', syncEpoch: 'epoch-1', serverBuild: 'test',
+        featureFlags: { offlineMutations: true, offlineEntryRating: true },
+      }),
+    } as unknown as GalleryApi;
+    const clientId = 'test-client';
+    const first = createOfflineAwareGalleryApi(online, store, { clientId, state: { mode: 'offline', lastFallbackAt: null } });
+    await first.updateEntry(1, { title: 'Local' });
+    await first.setEntryRating(1, 7, 5);
+    const state = { mode: 'offline' as 'online' | 'offline', lastFallbackAt: null };
+    const api = createOfflineAwareGalleryApi(online, store, { clientId, state });
+    await api.getSyncCapabilities({ replay: false });
+    expect(state.mode).toBe('online');
+    const visible = await api.getEntry(1);
+    expect(visible).toMatchObject({ title: 'Local', ratings: [{ slotId: 7, stars: 5 }] });
+    await api.updateEntry(1, { title: visible.title + '-X' });
+    await api.setEntryRating(1, 7, null);
+    expect(online.updateEntry).not.toHaveBeenCalled();
+    expect(online.setEntryRating).not.toHaveBeenCalled();
+    expect(await api.getEntry(1)).toMatchObject({ title: 'Local-X', ratings: [{ stars: null }] });
+    expect((await store.list()).slice(-2)).toMatchObject([
+      { baseValues: { title: 'Local' }, payload: { title: 'Local-X' } },
+      { baseValues: { stars: 5 }, payload: { stars: null } },
+    ]);
+    expect(state.mode).toBe('online');
+    await api.getEntry(2);
+    expect(online.getEntry).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries the original receipt and an append made during snapshot capture without losing either edit', async () => {
+    const { createMemoryOfflineStore } = await import('../src/offline/memory-offline-store.js');
+    const store = createMemoryOfflineStore();
+    await store.writeGeneration(1, JSON.stringify(offlineSnapshot()));
+    await store.writeMeta(ACTIVE_GENERATION_KEY, '1');
+    const state = { mode: 'offline' as 'online' | 'offline', lastFallbackAt: null, lastReplayError: null };
+    const sent: string[] = [];
+    const online = {
+      getSyncCapabilities: vi.fn().mockResolvedValue({
+        libraryId: 'library-1', syncEpoch: 'epoch-1', serverBuild: 'test', featureFlags: {},
+      }),
+      replaySyncOperation: vi.fn(async ({ opId, baseVersion }) => {
+        sent.push(opId);
+        return { opId, status: 'applied', resourceVersion: baseVersion + 1, serverSeq: baseVersion + 1 };
+      }),
+      fetchSyncSnapshot: vi.fn(async () => {
+        const snapshot = structuredClone(offlineSnapshot());
+        const first = sent.length === 1;
+        const version = first ? 2 : 3;
+        snapshot.header.snapshotSeq = snapshot.header.changeSeq = version;
+        snapshot.payload.entries[0]!.syncVersion = version;
+        snapshot.payload.entries[0]!.title = first ? 'Local' : 'Local-X';
+        if (first) await api.updateEntry(1, { title: (await api.getEntry(1)).title + '-X' });
+        await stampChecksum(snapshot);
+        return snapshot;
+      }),
+    } as unknown as GalleryApi;
+    const api = createOfflineAwareGalleryApi(online, store, { state, clientId: 'test-client' });
+    await api.updateEntry(1, { title: 'Local' });
+    await api.getSyncCapabilities({ replay: false });
+    await api.flushOfflineOutbox!();
+    expect(state.lastReplayError).toBeNull();
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toBe(sent[1]);
+    expect(sent[2]).not.toBe(sent[0]);
+    expect(await store.list()).toEqual([]);
+    expect((await store.captureSnapshot!()).active?.snapshot.payload.entries[0]?.title).toBe('Local-X');
   });
 
   it('queues an offline Entry title and removes it only after replay plus snapshot refresh', async () => {

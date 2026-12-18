@@ -1,5 +1,6 @@
 import { fetchSnapshotCandidate, acknowledgeSnapshotCandidate, retryPendingSnapshotAck, type SnapshotDeltaApi } from './snapshot-delta.js';
 import type { SyncCapabilities, SyncSnapshot } from '@t3/shared';
+import { startTrace, type PerformanceTrace } from './performance-log.js';
 import { getClientIdentity, readSnapshotMediaMode, SNAPSHOT_MEDIA_KEY, type SnapshotMediaMode } from './client-identity.js';
 import type { OutboxStore } from './outbox-store.js';
 import type { MediaOutboxStore } from './media-outbox-store.js';
@@ -25,6 +26,7 @@ export type OfflineDownloadResult =
   | { ok: false; reason: 'library-mismatch' | 'capability-mismatch' | 'incompatible' | 'pending-work' | 'network' | 'storage' | ApplyFailure['reason']; detail: string };
 
 export interface OfflineDownloadOptions {
+  existingOnly?: boolean;
   api: OfflineSyncApi;
   store: SnapshotStore;
   media?: SnapshotMediaMode;
@@ -60,8 +62,21 @@ export async function clearOfflineSnapshot(store: SnapshotStore): Promise<void> 
  * cursor from that feed. Complete snapshot deltas use a separate frozen,
  * snapshot transfer contract and the same full-candidate verification.
  */
-export async function downloadOfflineSnapshot(
+export async function downloadOfflineSnapshot(options: OfflineDownloadOptions): Promise<OfflineDownloadResult> {
+  const trace = startTrace('snapshot', 'capture');
+  try {
+    const result = await downloadMeasured(options, trace);
+    trace.finish(result.ok ? result.status : result.reason);
+    return result;
+  } catch (error) {
+    trace.finish('unexpected');
+    throw error;
+  }
+}
+
+async function downloadMeasured(
   options: OfflineDownloadOptions,
+  trace: PerformanceTrace,
 ): Promise<OfflineDownloadResult> {
   let activeBefore: ActiveSnapshot | null;
   let expectedRevision: string | undefined;
@@ -72,6 +87,10 @@ export async function downloadOfflineSnapshot(
     return { ok: false, reason: 'storage', detail: cause instanceof Error ? cause.message : String(cause) };
   }
   let capabilities: SyncCapabilities;
+  if (options.existingOnly && !activeBefore) {
+    return { ok: false, reason: 'storage', detail: 'Saved copy no longer available' };
+  }
+  trace.step('capabilities');
   try {
     capabilities = options.capabilities ?? await options.api.getSyncCapabilities();
   } catch (cause) {
@@ -100,12 +119,14 @@ export async function downloadOfflineSnapshot(
   let candidate;
   let clientId: string;
   try {
+    trace.step('prepare');
     clientId = await getClientIdentity(options.store);
     const media = options.media ?? await readSnapshotMediaMode(options.store);
     await options.store.writeMeta(SNAPSHOT_MEDIA_KEY, media);
     await retryPendingSnapshotAck(options.api, options.store, capabilities, clientId);
+    trace.step('candidate');
     candidate = options.store.captureSnapshot && options.store.installSnapshot && options.store.compareSnapshotMeta
-      ? await fetchSnapshotCandidate(options.api, activeBefore, capabilities, clientId, media, true)
+      ? await fetchSnapshotCandidate(options.api, activeBefore, capabilities, clientId, media, true, trace)
       : {snapshot: await options.api.fetchSyncSnapshot({media})};
     incoming = candidate.snapshot;
   } catch (cause) {
@@ -120,6 +141,7 @@ export async function downloadOfflineSnapshot(
   }
   if (candidate?.unchanged) {
     try {
+      trace.step('recheck');
       const current = await options.store.captureSnapshot!();
       if (!current.active || current.active.generationId !== activeBefore?.generationId || current.revision !== expectedRevision) {
         return { ok: false, reason: 'storage', detail: 'Snapshot changed during update' };
@@ -146,6 +168,7 @@ export async function downloadOfflineSnapshot(
   }
   let result;
   try {
+    trace.step('install');
     result = await applySnapshot(incoming, {
       store: options.store,
       expectedBase: activeBefore,
@@ -167,6 +190,7 @@ export async function downloadOfflineSnapshot(
 
   let active: ActiveSnapshot | null;
   try {
+    trace.step('readBack');
     active = await readActiveSnapshot(options.store);
   } catch (cause) {
     return { ok: false, reason: 'storage', detail: cause instanceof Error ? cause.message : String(cause) };
@@ -175,7 +199,8 @@ export async function downloadOfflineSnapshot(
     return { ok: false, reason: 'parse', detail: 'Activated snapshot could not be read' };
   }
   try {
-    if (candidate) await acknowledgeSnapshotCandidate(options.api, options.store, candidate, result.generationId, result.revision);
+    trace.step('ack');
+    if (candidate) await acknowledgeSnapshotCandidate(options.api, options.store, candidate, result.generationId, result.revision, active);
   } catch (cause) {
     return {ok:false,reason:'network',detail:`Snapshot installed; acknowledgement is pending. Retry Update. ${cause instanceof Error ? cause.message : String(cause)}`};
   }

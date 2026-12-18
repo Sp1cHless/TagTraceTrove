@@ -56,7 +56,7 @@ function transferPage(token: string, text: string, offset: number): Extract<Snap
   return page;
 }
 
-export function readSnapshotBlocks(db: T3Database, raw: SnapshotBlockRequest): SnapshotBlockResponse {
+export function readSnapshotBlocks(db: T3Database, raw: SnapshotBlockRequest, background = false): SnapshotBlockResponse {
   const input = snapshotBlockRequestSchema.parse(raw);
   const identity = getSyncIdentity(db);
   if (input.libraryId !== identity.libraryId || input.syncEpoch !== identity.syncEpoch) {
@@ -75,7 +75,7 @@ export function readSnapshotBlocks(db: T3Database, raw: SnapshotBlockRequest): S
   }
 
   const previous = input.unchanged;
-  const target = buildSyncSnapshotWhenChanged(db, { media: input.media }, (payload, revision) => {
+  const target = buildSyncSnapshotWhenChanged(db, { media: input.media, background }, (payload, revision) => {
     if (revision.libraryId !== input.libraryId || revision.syncEpoch !== input.syncEpoch) {
       throw new SyncFeedConflict('Snapshot block identity mismatch');
     }

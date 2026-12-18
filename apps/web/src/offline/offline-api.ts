@@ -1,3 +1,4 @@
+import { startTrace } from './performance-log.js';
 import { projectConversion, conversionCascadeOwners, verifyConversionSnapshot } from './entry-multi-author.js';
 import { applyCommonTagProjection, bulkTouchesEntry, validateCommonTagReceipt, verifyCommonTagJournal } from './collection-common-tag.js';
 import { commonTagCounts, snapshotCommonTagContext, type CollectionCommonTagOperation } from '@t3/shared';
@@ -77,12 +78,14 @@ export interface OfflineMutationDiagnostic {
 }
 
 export interface OfflineApiState {
+  verifyOnReconnect?: boolean;
   mode: 'online' | 'offline';
   automaticSyncPhase?: 'syncing' | 'updating' | null;
   lastAutomaticSyncError?: string | null;
   lastAutomaticSyncAt?: string | null;
   offlineRefreshRequest?: number;
   offlineCopyRevision?: string | null;
+  onlineSaveRevision?: string | null;
   lastSnapshotSettlement?: { snapshotSeq: number; acknowledgement: boolean; operations: number; media: number };
   lastFallbackAt: string | null;
   connectionPhase?: 'checking' | 'opening-copy' | 'switching' | 'no-copy' | null;
@@ -158,6 +161,7 @@ interface OfflineApiOptions {
   nativeTransfers?: { allocateUploadId?():Promise<string>; authorizePreviewCancel?(media:StagedMediaUpload[]):Promise<void>; inspectPreviewCancel?(media:StagedMediaUpload[]):Promise<boolean>; handoff(): Promise<void>; pause(opIds?: string[]): Promise<void>; reconcile(): Promise<unknown>; resume?(): Promise<{active:number;completed:number;held:number;remainingOperations:number;standaloneMedia?:number;foregroundMedia?:number;dependencyHeld?:number;capabilityHeld?:number;foregroundReason?:string}> };
   /** Deadline for safe reads only. Never infer a failed write from elapsed time. */
   onlineReadTimeoutMs?: number;
+  fastNavigation?: boolean;
   /**
    * The native shell's currently paired library identity, when running inside
    * one. A local snapshot from a different library must never serve offline:
@@ -1773,6 +1777,7 @@ export function createOfflineAwareGalleryApi(
   let loadingLibrary: Promise<OfflineLibrary | null> | null = null;
   const stagedObjectUrls = new Map<string, string>();
   let replayPromise: Promise<void> | null = null;
+  let entryEditRevision = 0;
   let projectPendingDeletes = false;
   let deletionOwners: { generationId: number; ids: Map<string, number> } | undefined;
   let supportsSnapshotBlocks = false;
@@ -1875,7 +1880,9 @@ export function createOfflineAwareGalleryApi(
       return false;
     }
     setMode('offline');
-    setConnectionPhase(reason === 'disconnect' ? 'switching' : 'opening-copy');
+    // A heartbeat selects the existing copy without starting a read. There may
+    // be no further navigation to finish a progress indicator on this page.
+    setConnectionPhase(reason === 'disconnect' ? null : 'opening-copy');
     return true;
   }
 
@@ -2160,22 +2167,25 @@ export function createOfflineAwareGalleryApi(
 
   async function loadOfflineLibrary(): Promise<OfflineLibrary | null> {
     if (loadingLibrary !== null) return loadingLibrary;
+    const trace = startTrace('projection', 'queued');
     const pending = (async () => {
       const startedAt = performance.now();
       const phases: Record<string, number> = {};
       const mark = (name: string, at: number) => { phases[name] = Math.round(performance.now() - at); };
       let phaseAt = startedAt;
       const generationId = await store.readMeta(ACTIVE_GENERATION_KEY);
-      if (generationId === null || generationId === '0') return null;
+      if (generationId === null || generationId === '0') { trace.finish('absent'); return null; }
       const operations = await listOperations();
       const media = hasMediaOutbox(store) ? await store.listMedia() : [];
       const localRaw=await store.readMeta(LOCAL_FINAL_STATE_KEY);
       const local=readLocalFinalState(localRaw);
       mark('queued', phaseAt); phaseAt = performance.now();
       const key = `${generationId}:${operations.map(operationFingerprint).join('|')}:${mediaQueueIdentity(media)}:${localRaw}`;
-      if (cachedLibrary !== null && cachedLibraryKey === key) return cachedLibrary;
+      if (cachedLibrary !== null && cachedLibraryKey === key) { trace.finish('cached'); return cachedLibrary; }
+      trace.step('savedCopy');
       const active = await readActiveSnapshot(store);
-      if (active === null) return null;
+      if (active === null) { trace.finish('absent'); return null; }
+      trace.step('project');
       mark('savedCopy', phaseAt); phaseAt = performance.now();
       // Receipt-verified candidate identity affects projection, never cleanup.
       let settled: {checksum: string; operations: string[]; media: string[]} | undefined;
@@ -2187,6 +2197,7 @@ export function createOfflineAwareGalleryApi(
       // work the projection *is* the saved snapshot: take our own copies so a
       // read can never mutate the copy every other reader shares.
       mark('project', phaseAt); phaseAt = performance.now();
+      trace.step('stagedMedia');
       const projected = media.length === 0 && local.media.length===0 && local.deleted.length===0 ? projectedBase : {
         ...projectedBase,
         payload: { ...projectedBase.payload, entries: projectedBase.payload.entries.map(entry => ({ ...entry, previewRefs: [...entry.previewRefs] })) },
@@ -2241,7 +2252,9 @@ export function createOfflineAwareGalleryApi(
         p.authorDirectoryEntries=p.authorDirectoryEntries.filter(row=>!deleted.has(row.entryId));
       }
       mark('stagedMedia', phaseAt); phaseAt = performance.now();
+      trace.step('library');
       const library = createOfflineLibrary(projected);
+      trace.finish('built');
       mark('library', phaseAt);
       if (options.state !== undefined) {
         options.state.lastLocalLoadMs = Math.round(performance.now() - startedAt);
@@ -2254,8 +2267,54 @@ export function createOfflineAwareGalleryApi(
     loadingLibrary = pending;
     try {
       return await pending;
+    } catch (cause) {
+      trace.finish('failed');
+      throw cause;
     } finally {
       if (loadingLibrary === pending) loadingLibrary = null;
+    }
+  }
+
+  // Only interactive reads race a saved result. A responsive desktop can
+  // legitimately take longer to answer a complex query, so check it first.
+  let navigationProbe: Promise<boolean> | undefined;
+  function checkDesktop() {
+    return navigationProbe ??= online.getSyncCapabilities({ replay: false })
+      .then(() => true, () => false).finally(() => { navigationProbe = undefined; });
+  }
+
+  async function navigationRead<T>(remote: () => Promise<T>, local: (library: OfflineLibrary) => T) {
+    let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let finished = false;
+    let reachable = false;
+    const saved = new Promise<{ local: true; value: T }>(resolve => {
+      probeTimer = setTimeout(() => {
+        void checkDesktop().then(ok => { reachable = ok; });
+      }, 350);
+      fallbackTimer = setTimeout(async () => {
+        if (reachable || finished) return;
+        try {
+          const library = await loadOfflineLibrary();
+          if (!library || finished || reachable || await localSnapshotLibraryMismatch()) return;
+          if (finished || reachable) return;
+          const value = local(library);
+          if (value != null) resolve({ local: true, value });
+        } catch {
+          // Missing entry, invalid copy or unavailable storage: keep waiting
+          // for the original read and its normal error/timeout handling.
+        }
+      }, 600);
+    });
+    try {
+      return await Promise.race([
+        boundedRead(remote, options.onlineReadTimeoutMs ?? 3_000).then(value => ({ local: false, value })),
+        saved,
+      ]);
+    } finally {
+      finished = true;
+      clearTimeout(probeTimer);
+      clearTimeout(fallbackTimer);
     }
   }
 
@@ -2263,6 +2322,7 @@ export function createOfflineAwareGalleryApi(
     onlineCall: () => Promise<T>,
     offlineCall: (library: OfflineLibrary) => T,
     preferDeletionProjection = true,
+    navigation = false,
   ): Promise<T> {
     if (isOnlineMode() && projectPendingDeletes && preferDeletionProjection) {
       const library = await loadOfflineLibrary();
@@ -2292,10 +2352,18 @@ export function createOfflineAwareGalleryApi(
       setConnectionPhase('no-copy');
     }
     try {
-      const result = await boundedRead(onlineCall, options.onlineReadTimeoutMs ?? 3_000);
+      const result = navigation && options.fastNavigation
+        ? await navigationRead(onlineCall, offlineCall)
+        : { local: false, value: await boundedRead(onlineCall, options.onlineReadTimeoutMs ?? 3_000) };
+      if (result.local) {
+        setMode('offline');
+        if (options.state) options.state.lastFallbackAt = new Date().toISOString();
+        setConnectionPhase(null);
+        return result.value;
+      }
       setMode('online');
       setConnectionPhase(null);
-      return result;
+      return result.value;
     } catch (onlineError) {
       // A deadline is safe for reads, never for writes: a late completed write
       // could otherwise be replayed a second time.
@@ -2381,7 +2449,7 @@ export function createOfflineAwareGalleryApi(
     const pending = await store.list();
     setReplayStateFromOperations(pending);
     invalidateOfflineLibrary();
-    setMode('offline');
+    if (transportError !== undefined) setMode('offline');
     return entryRecordFromSnapshot(current, input);
   }
 
@@ -2537,6 +2605,7 @@ export function createOfflineAwareGalleryApi(
     }
     if(store.editLocalFinalState)await store.editLocalFinalState({kind:'operation',operation,editable:mode==='offline' && operation.lastAttemptAt===null},rebaseLocalDraftVersions);
     else await store.enqueue(operation);
+    if (operation.entityKind === 'entry') entryEditRevision++;
     // Durable canonical commit precedes the retry mirror. Native failure must never
     // report a failed mutation or invite a second submit with a new UUID.
     try { await options.nativeTransfers?.handoff(); } catch { /* unchanged foreground retry remains available */ }
@@ -3619,6 +3688,22 @@ export function createOfflineAwareGalleryApi(
     return { ...(tagCreates.length ? { tagCreates } : {}), ...(facetCreates.length ? { facetCreates } : {}) };
   }
 
+  // A successful probe establishes reachability, not that the desktop has
+  // received this card's changes. Keep its read and write paths together
+  // until the acknowledged operations leave the durable queue.
+  async function hasUnsettledDetail(entryId: number, operations?: PendingSyncOperation[]): Promise<boolean> {
+    if (entryId < 0 || !hasOutbox(store)) return false;
+    const rows = (operations ?? await store.list()).filter(row => row.clientId === clientId
+      && (row.operationKind === 'entry.update' || row.operationKind === 'entry.rating.set'
+        || row.operationKind === 'entry.contents.set' || row.operationKind === 'entry.tags.set'));
+    if (!rows.length) return false;
+    const active = await readActiveSnapshot(store);
+    const uid = active?.snapshot.payload.entries.find(entry => entry.id === entryId)?.syncUid;
+    return !!active && !!uid && rows.some(row => row.entityUid.toLowerCase() === uid.toLowerCase()
+      && row.libraryId === active.snapshot.header.libraryId && row.syncEpoch === active.snapshot.header.syncEpoch)
+      && !(await localSnapshotLibraryMismatch());
+  }
+
   async function hasQueuedEntryTags(entryId: number, operations?: PendingSyncOperation[]): Promise<boolean> {
     if (!hasOutbox(store)) return false;
     const queued = (operations ?? await store.list()).filter(row => row.operationKind === 'entry.tags.set' && row.clientId === clientId);
@@ -3755,7 +3840,7 @@ export function createOfflineAwareGalleryApi(
     const pending = [...operations, normalized];
     setReplayStateFromOperations(pending);
     invalidateOfflineLibrary();
-    setMode('offline');
+    if (transportError !== undefined) setMode('offline');
     return { slotId, name: slot.name, stars: desiredStars };
   }
 
@@ -4594,6 +4679,8 @@ export function createOfflineAwareGalleryApi(
 
   async function replayPendingOperations(reconcileConnected = false,localPasses=4): Promise<void> {
     if (replayPromise !== null) return replayPromise;
+    const editAtStart = entryEditRevision;
+    let retryNewEdit = false;
     replayPromise = (async () => {
       if (!hasOutbox(store) || online.replaySyncOperation === undefined) return;
       await ensureClientIdentity();
@@ -5730,6 +5817,14 @@ export function createOfflineAwareGalleryApi(
               ? {}
               : { currentSnapshotSeq: activeBeforeReplay.snapshot.header.snapshotSeq }),
           });
+          // A follow-up edit can move the store revision while this pass is
+          // fetching its receipt snapshot. Never relax the install guard or
+          // retire that pass. Retry the same IDs plus new work from a fresh boundary.
+          if (!applied.ok && applied.failure.reason === 'stale-snapshot' && localPasses > 0
+            && editAtStart !== entryEditRevision && isOnlineMode()) {
+            retryNewEdit = true;
+            return;
+          }
           if (!applied.ok) throw new Error(`Snapshot refresh failed: ${applied.failure.reason}`);
           const reconciledAuthors: Record<string, number> = {};
           for (const operation of appliedOperations) {
@@ -5787,6 +5882,7 @@ export function createOfflineAwareGalleryApi(
     });
     const pass=replayPromise;
     await pass;
+    if (retryNewEdit) return replayPendingOperations(reconcileConnected, localPasses - 1);
     if(localPasses>0 && options.state?.lastReplayError==null && await compileLocalFinalResults())await replayPendingOperations(reconcileConnected,localPasses-1);
   }
 
@@ -6596,10 +6692,11 @@ export function createOfflineAwareGalleryApi(
     },
     async getSyncCapabilities(probeOptions) {
       try {
-        const result = await online.getSyncCapabilities();
+        const result = await online.getSyncCapabilities(probeOptions?.cursor ? { cursor: true } : undefined);
         probeOptions?.onResponse?.();
         supportsSnapshotBlocks = result.featureFlags?.snapshotBlocks === true;
-        const report = JSON.stringify(result);
+        if (options.fastNavigation && options.state) options.state.verifyOnReconnect = supportsSnapshotBlocks;
+        const report = JSON.stringify({ ...result, changeSeq: undefined });
         const offlinePendingEntryAuthorCreate = ['offlineMutations', 'offlineAuthorCreate', 'offlineEntryAuthors', 'offlinePendingEntryAuthors', 'offlinePendingEntryAuthorCreate'].every(flag => result.featureFlags?.[flag] === true);
         if (report !== savedCapabilityReport) {
         await store.writeMeta('offlineCapabilityReport', JSON.stringify({ checkedAt: new Date().toISOString(), ...result }));
@@ -6916,6 +7013,7 @@ export function createOfflineAwareGalleryApi(
       if (mode === 'offline') {
         return enqueueEntryUpdate(entryId, input, new TypeError('Server is unavailable'));
       }
+      if (await hasUnsettledDetail(entryId)) return enqueueEntryUpdate(entryId, input, undefined);
       try {
         const result = await online.updateEntry(entryId, input);
         setMode('online');
@@ -7081,6 +7179,7 @@ export function createOfflineAwareGalleryApi(
         try {
           await online.moveEntryTag(entryId, tagId, targetFacetId);
           setMode('online');
+          requestOfflineCopyRefresh();
         } catch (cause) {
           return enqueue(cause);
         }
@@ -7258,7 +7357,7 @@ export function createOfflineAwareGalleryApi(
     },
     async setEntryRating(entryId, slotId, stars) {
       return diagnoseMutation('rating-set', ENTRY_RATING_CAPABILITY_KEY, async () => {
-        if (mode === 'offline') return enqueueEntryRating(entryId, slotId, stars);
+        if (mode === 'offline' || await hasUnsettledDetail(entryId)) return enqueueEntryRating(entryId, slotId, stars);
         try {
           const result = await online.setEntryRating(entryId, slotId, stars);
           setMode('online');
@@ -8124,7 +8223,7 @@ export function createOfflineAwareGalleryApi(
       return withFallback(() => online.listLayout(entryType), library => library.listLayout(entryType));
     },
     queryEntryPage(input) {
-      return withFallback(() => online.queryEntryPage(input), (library) => library.queryEntryPage(input));
+      return withFallback(() => online.queryEntryPage(input), (library) => library.queryEntryPage(input), true, true);
     },
     listFacetFilterOptions(entryType, authorId) {
       return withFallback(
@@ -8160,11 +8259,19 @@ export function createOfflineAwareGalleryApi(
         if (local.deleted.some(row => deletionOwners?.ids.get(row.entryUid) === entryId)) throw new Error('This work is deleted locally');
         if (queuedDeletes.some(row => deletionOwners?.ids.get(row.entityUid) === entryId)) throw new Error('Entry deletion is queued locally');
       }
+      if (await hasUnsettledDetail(entryId, operations)) {
+        const library = await loadOfflineLibrary();
+        if (library) return library.getEntry(entryId);
+      }
       return withFallback(async () => {
         const remote = await online.getEntry(entryId);
-        const operations = await listOperations();
-        const stagedLayout = operations.some(row => row.operationKind === 'entry.facet.create' && row.payload.entryType === remote.type);
-        const queuedTags = await hasQueuedEntryTags(entryId, operations);
+        const latest = await listOperations();
+        if (await hasUnsettledDetail(entryId, latest)) {
+          const library = await loadOfflineLibrary();
+          if (library) return library.getEntry(entryId);
+        }
+        const stagedLayout = latest.some(row => row.operationKind === 'entry.facet.create' && row.payload.entryType === remote.type);
+        const queuedTags = await hasQueuedEntryTags(entryId, latest);
         if (!stagedLayout && !queuedTags) return remote;
         const library = await loadOfflineLibrary();
         if (!library) return remote;
@@ -8177,7 +8284,7 @@ export function createOfflineAwareGalleryApi(
             ...projected.facets.filter(facet => facet.id < 0 && !section.facets.some(row => row.id === facet.id)),
           ] };
         }) };
-      }, (library) => library.getEntry(entryId), false);
+      }, (library) => library.getEntry(entryId), false, true);
     },
     listCollections(kind, includeNsfw) {
       return withFallback(

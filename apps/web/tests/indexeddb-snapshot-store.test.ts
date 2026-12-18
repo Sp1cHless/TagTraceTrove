@@ -8,7 +8,7 @@ import type { GalleryApi } from '../src/api/gallery.js';
 import { createIndexedDbOfflineStore } from '../src/offline/indexeddb-snapshot-store.js';
 import { createOfflineAwareGalleryApi } from '../src/offline/offline-api.js';
 import { clearOfflineSnapshot } from '../src/offline/offline-sync.js';
-import { applySnapshot, ACTIVE_GENERATION_KEY } from '../src/offline/snapshot-store.js';
+import { applySnapshot, ACTIVE_GENERATION_KEY, readActiveSnapshot } from '../src/offline/snapshot-store.js';
 import { offlineSnapshot } from './fixtures/pending-entry-tags.js';
 import { createPendingSyncOperation } from '../src/offline/outbox-store.js';
 
@@ -141,6 +141,35 @@ describe('IndexedDB snapshot store', () => {
     expect((await api.listGalleries())[0]?.type).toBe('game');
     expect(remoteRead).not.toHaveBeenCalled();
     reopened.close();
+  });
+
+  it('shares only immutable generation data across edits and detects a same-ID replacement from another connection', async () => {
+    const databaseName = crypto.randomUUID();
+    databaseNames.push(databaseName);
+    const a = createIndexedDbOfflineStore({ indexedDB, databaseName });
+    const b = createIndexedDbOfflineStore({ indexedDB, databaseName });
+    try {
+      const fixture = offlineSnapshot();
+      await a.writeGeneration(1, JSON.stringify(fixture));
+      await a.writeMeta(ACTIVE_GENERATION_KEY, '1');
+      const before = (await readActiveSnapshot(a))!;
+      expect(Object.isFrozen(before.snapshot.payload.entries)).toBe(true);
+      await a.editLocalFinalState({ kind: 'prepare-media', uploads: [] }, (snapshot, rows) => {
+        expect(snapshot).toBe(before.snapshot);
+        return rows;
+      });
+      const after = (await readActiveSnapshot(a))!;
+      expect(after.revision).not.toBe(before.revision);
+      expect(after.snapshot).toBe(before.snapshot);
+      expect((await a.captureSnapshot!()).active?.snapshot).not.toBe(after.snapshot);
+      fixture.payload.entries[0]!.title = 'replacement';
+      await b.writeGeneration(1, JSON.stringify(fixture));
+      await a.editLocalFinalState({ kind: 'prepare-media', uploads: [] }, (snapshot, rows) => {
+        expect(snapshot?.payload.entries[0]?.title).toBe('replacement');
+        return rows;
+      });
+      expect((await readActiveSnapshot(a))?.snapshot).not.toBe(after.snapshot);
+    } finally { a.close(); b.close(); }
   });
 
   it('persists snapshot generations and metadata across store instances', async () => {

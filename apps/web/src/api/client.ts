@@ -58,6 +58,8 @@ function buildRequestUrl(
   return url.toString();
 }
 
+import { startTrace } from '../offline/performance-log.js';
+
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const fetchImplementation = options.fetchImplementation ?? fetch;
 
@@ -68,6 +70,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (hasBody && hasFormData) {
         throw new Error('An API request cannot contain both JSON and multipart bodies');
       }
+      const trace = startTrace(path === 'entries/query' ? 'queryApi' : /^entries\/\d+$/.test(path)
+        ? 'detailApi' : path === 'sync/capabilities' ? 'probeApi' : 'otherApi', 'fetch');
       const response = await fetchImplementation(
         buildRequestUrl(options.baseUrl, path, requestOptions.query ?? {}),
         {
@@ -80,15 +84,17 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
           ...(hasFormData ? { body: requestOptions.formData } : {}),
           ...(requestOptions.signal ? { signal: requestOptions.signal } : {}),
         },
-      );
-
+      ).catch((error: unknown) => { trace.finish('failed'); throw error; });
+      trace.step('json');
       let payload: unknown;
       try {
         payload = await response.json();
       } catch (error) {
+        trace.finish('invalid');
         if (!response.ok) throw new ApiError(response.status, null);
         throw error;
       }
+      trace.finish(response.ok ? 'ok' : 'rejected');
       if (!response.ok) {
         throw new ApiError(response.status, payload);
       }

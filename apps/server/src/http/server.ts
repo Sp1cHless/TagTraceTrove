@@ -10,6 +10,7 @@ import { defaultCatalogProviders } from '../source-maintenance/catalogs/index.js
 import { createSiteprobeRuntime } from '../siteprobe/runtime.js';
 import { cleanupAbandonedSyncMediaStaging } from '../sync/media-replay-service.js';
 import { createApiApp } from './app.js';
+import { createSnapshotExport } from '../sync/snapshot-export.js';
 import { startPairedApiServers } from './paired-server.js';
 import type { createDesktopUpdates } from './desktop-updates.js';
 
@@ -67,7 +68,9 @@ export async function startApiServer(options: StartApiServerOptions): Promise<Ap
   // Built here rather than inside the app so that shutting the server down also stops a crawl: a
   // child process outlives its parent by default, and a cancelled run must not keep writing.
   const siteprobeRuntime = createSiteprobeRuntime({ dataDir });
+  const snapshotExport = options.securePairing && !database.memory ? createSnapshotExport(database.name) : undefined;
   const app = createApiApp(database, {
+    ...(snapshotExport ? { snapshotExport } : {}),
     assetRoot: join(dataDir, 'assets'),
     databasePath: options.databasePath,
     dataDir,
@@ -84,8 +87,8 @@ export async function startApiServer(options: StartApiServerOptions): Promise<Ap
         ...(options.desktopUpdate ? { desktopUpdate: options.desktopUpdate } : {}),
         ...(options.staticRoot ? { staticRoot: options.staticRoot } : {}), });
       let closed = false;
-      return { database, origin: paired.origin, async close() { if (closed) return; closed = true; siteprobeRuntime.close(); await paired.close(); database.close(); } };
-    } catch (error) { siteprobeRuntime.close(); database.close(); throw error; }
+      return { database, origin: paired.origin, async close() { if (closed) return; closed = true; siteprobeRuntime.close(); await paired.close(); await snapshotExport?.close(); database.close(); } };
+    } catch (error) { siteprobeRuntime.close(); await snapshotExport?.close(); database.close(); throw error; }
   }
   let origin = '';
   const server = serve({ hostname, port, fetch: async request => {
